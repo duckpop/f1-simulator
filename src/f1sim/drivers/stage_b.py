@@ -131,7 +131,7 @@ def stored_seats(seats: np.ndarray, profile: int, share: float = 1.0) -> np.ndar
 # command-line options that override a stage setting: option -> (setting, conversion). "given" ones win whenever
 # passed; "set" ones only when not empty or 0 (as before 2026-11-24: --steps 0 means the config's)
 CLI_GIVEN = {"actor_lr": ("actor_lr", float), "disagree": ("disagree", float), "entropy_ramp": ("entropy_ramp", int), "actor_average": ("actor_average", int),
-             "critic_steps": ("critic_steps", int), "actor_ramp": ("actor_ramp", int)}
+             "critic_steps": ("critic_steps", int), "actor_ramp": ("actor_ramp", int), "fill": ("fill", float)}
 CLI_SET = {"steps": ("steps", int), "eval_every": ("eval_every", int), "snapshot_on": ("snapshot_on", str),
            "reference": ("eval_reference", str), "pool_seed": ("pool_seed", lambda v: v.split(",")), "start_tyres": ("start_tyres", lambda v: [float(x) for x in v.split(",")])}
 
@@ -360,6 +360,7 @@ def main(argv=None):
     ap.add_argument("--eval-every", type=int, help="override eval_every_b (environment steps)")
     ap.add_argument("--critic-steps", type=int, help="override [warm_start] critic_steps (gradient steps; 0: the actors ramp up at once)")
     ap.add_argument("--actor-ramp", type=int, help="override [warm_start] actor_ramp (gradient steps; 0: the actors at full at once)")
+    ap.add_argument("--fill", type=float, help="override [warm_start] fill (the replay's share written before learning starts; 0: at once, as the checker runs)")
     ap.add_argument("--snapshot-on", choices=("best", "none"), help="override snapshot_on: each new best eval's driver into the pool, or none (the pool stays as it starts)")
     ap.add_argument("--pool-seed", help="override pool_seed: the frozen pool's starting checkpoints, comma-separated, oldest first")
     ap.add_argument("--entropy-ramp", type=int, help="override entropy_ramp (environment steps the target entropy takes to reach its stage B value; 0: there from the start, for a run continued after the ramp)")
@@ -469,7 +470,7 @@ def main(argv=None):
     rate = f"{updates} gradient steps per environment step" if every == 1 else f"{updates} gradient step every {every} environment steps"
     print(f"{rate}: each stored step is sampled ~{updates * s0.tqc.batch / (every * R * len(stored[0])):.1f} times")
     # stages B-D always start from checkpoints (Middle's best from the stage before, or their own latest)
-    ws = {**s0.warm_start, **{k: sb[k] for k in ("critic_steps", "actor_ramp") if k in sb}}  # a stage's own (or the flags)
+    ws = {**s0.warm_start, **{k: sb[k] for k in ("fill", "critic_steps", "actor_ramp") if k in sb}}  # a stage's own (or the flags)
     rows_b = min(int(r.reward.shape[0]) for r in replays)
     plan = loop.schedule(True, rows_b, min(R * len(x) for x in stored), updates, s0.tqc.batch, s0.tqc.n_step, ws["fill"], ws["critic_steps"] * every, ws["actor_ramp"] * every)  # every-th environment step learns
     learn_from, actor_from, full_from = plan

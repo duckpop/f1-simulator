@@ -50,10 +50,13 @@ python -m f1sim.drivers.plot runs --out runs/curves.png
 ```
 
 On a cluster (SLURM, one GPU): `bash scripts/cluster_setup.sh` once (clone, install, CPU tests; login node), then
-three commands: `sbatch scripts/cluster_check.slurm` (the checker: each stage's speed on that GPU and how many
-24-hour jobs it needs, saved to runs/benchmark-*), `bash scripts/cluster_tracks.sh` (the track pool on the CPU, no
-job) and `sbatch scripts/cluster_train.slurm a` (then b, c, d: one job per stage, until its time limit or its steps;
-start it again with `--export=ALL,CONTINUE=1` to carry on from its latest.npz, or `FROM=<checkpoint>` to start from one).
+three commands: `bash scripts/cluster_tracks.sh` (the track pool on the CPU, no job), `sbatch scripts/cluster_check.slurm`
+(the checker: each stage's speed and GPU memory peak on that GPU and how many 24-hour jobs it needs, saved to
+runs/benchmark-*) and `sbatch scripts/cluster_train.slurm a` (then b, c, d: one job per stage, until its time limit or
+its steps; start it again with `--export=ALL,CONTINUE=1` to carry on from its latest.npz, or `FROM=<checkpoint>` to
+start from one). Both jobs use the `a100` preset (the openlab A100s, 80 GB) unless given another: `PRESET=laptop` for
+the training job, `--preset laptop` for the checker. Each stage's steps come from the preset (a100: A and B 10M, C and
+D 5M each); `STEPS=<n>` overrides them.
 
 Without a pool, `--generate N` makes N training tracks on the spot (and the eval tracks from their seeds), for small
 runs: `f1sim-train --generate 4 --eval-tracks 2 --steps 20000`.
@@ -72,7 +75,7 @@ pessimistic, so the driver avoids risk (`src/f1sim/tqc.py`).
 | Actor | 256 · 256 · 256, a tanh-squashed Gaussian over 5 actions; the mean action in evals |
 | Critics | 512 · 512 · 512 · 512 each, the 5 batched with `vmap`, the action joined after the encoder |
 | Older checkpoints | one layer fewer each (until 2026-11-05): `checkpoint.load(..., cfg)` deepens them with identity layers before each output, so they drive exactly as before and learn on with the extra depth (~4% slower training) |
-| Training | Adam 3e-4 (actor, critics, alpha), batch 256, Polyak 0.005, 5-step returns, quantile Huber loss (kappa 1) |
+| Training | Adam 3e-4 (actor, critics, alpha), batch 512 (2048 on the a100 preset), Polyak 0.005, 5-step returns, quantile Huber loss (kappa 1) |
 | Actions (as v2) | steer; throttle and brake, each on above 0; DRS and ERS asked for above 0 |
 
 Each network (the actor and every critic) has its own input branches, so the actor's and the critics' losses never

@@ -1,15 +1,21 @@
-"""The cluster checker (2026-11-24): realistic training speeds for stages A, B, C and D and the evals on this GPU, and
-from them how long each stage takes and how many 24-hour jobs it needs. About 15 minutes; nothing is kept.
+"""The cluster checker (2026-11-24): realistic training speeds for stages A, B, C and D and the evals on this GPU, the
+GPU memory each stage peaks at, and from them how long each stage takes and how many 24-hour jobs it needs. About 30
+minutes; nothing is kept.
 
-    python scripts/benchmark.py                 # results in runs/benchmark-<host>-<time>.json and .txt
-    python scripts/benchmark.py --quick         # shorter runs (~6 min), rougher numbers
+    python scripts/benchmark.py                   # the a100 preset; results in runs/benchmark-<host>-<time>.json and .txt
+    python scripts/benchmark.py --preset laptop   # another preset's settings
+    python scripts/benchmark.py --quick           # shorter runs, rougher numbers
 
-How: it runs the real trainers for a few thousand steps each, with every stage's own settings (stage A: 64 races of
-one car; B: Middle in 16 seats; C: B plus the team orders; D: Smooth, Aggressive and Defensive together), on
-generated tracks and from a fresh driver, into a scratch folder, and reads their steps per second once learning is
-under way (the warm start shortened to get there). The evals' speed comes from their fixed-length qualifying session,
-scaled by how much slower trained drivers make each step (measured on the laptop). Results are written after every
-part, so a cut-short job keeps what it measured. Send both files back.
+How: it runs the real trainers for a few thousand steps each with the preset's settings for every stage (stage A:
+Middle alone, one car per race; B: Middle in 16 seats; C: B plus the team orders; D: Smooth, Aggressive and Defensive
+together) and the preset's full replays (since 2026-11-29; a 200k one before), on the track pool with the preset's
+track sets (generated tracks when there's no tracks/ pool) and from a fresh driver, into a scratch folder. It reads
+their steps per second once learning is under way (the warm start cut short to get there) and samples the job's GPU
+memory in use meanwhile; the checker itself keeps off the GPU (its own measurements run in a subprocess), so the
+trainers get the whole card. The evals' speed comes from their fixed-length qualifying session, scaled by how much
+slower trained drivers make each step (measured on the laptop). The estimate takes each stage's steps and eval
+spacing from the preset. Results are written after every part, so a cut-short job keeps what it measured. Send both
+files back.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -38,17 +45,25 @@ JOB_H = 24.0
 def gpu_info():
     try:
         q = "name,memory.total,driver_version,clocks.max.sm"
-        return subprocess.run(["nvidia-smi", f"--query-gpu={q}", "--format=csv,noheader"], capture_output=True, text=True, timeout=10).stdout.strip()
+        return subprocess.run(["nvidia-smi", *job_gpu(), f"--query-gpu={q}", "--format=csv,noheader"], capture_output=True, text=True, timeout=10).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return "nvidia-smi not found"
 
 
+def job_gpu() -> list:
+    """nvidia-smi's options for the job's GPU (CUDA_VISIBLE_DEVICES' first entry, an index or a GPU UUID), or none:
+    nvidia-smi lists every GPU of the node, and the first may be another job's (2026-11-29: GPU 0 showed 63 GB in use
+    while the job ran on GPU 2)."""
+    v = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[0].strip()
+    return ["-i", v] if v.isdigit() or v.startswith("GPU-") else []
+
+
 def smi(fields):
-    """nvidia-smi's values for these query fields, {field: value} (per GPU: the first one visible)."""
+    """nvidia-smi's values for these query fields, {field: value}, for the job's GPU (else the first one listed)."""
     out = {}
     for f in fields:  # one at a time: a field this driver doesn't know shouldn't lose the others
         try:
-            v = subprocess.run(["nvidia-smi", f"--query-gpu={f}", "--format=csv,noheader"], capture_output=True, text=True, timeout=10).stdout.strip().splitlines()
+            v = subprocess.run(["nvidia-smi", *job_gpu(), f"--query-gpu={f}", "--format=csv,noheader"], capture_output=True, text=True, timeout=10).stdout.strip().splitlines()
             out[f] = v[0].strip() if v else ""
         except (OSError, subprocess.SubprocessError):
             out[f] = "nvidia-smi not found"
@@ -132,6 +147,36 @@ def run(cmd, log, timeout):
     return time.time() - t, code
 
 
+class MemoryPeak:
+    """The job's GPU memory in use (MiB, nvidia-smi), sampled every `every` seconds while a trainer runs: `peak`, or
+    None when nvidia-smi can't tell. JAX keeps what it took, so the samples' maximum is close to the run's peak."""
+
+    def __init__(self, every: float = 2.0):
+        self.every, self.peak, self._stop = every, None, threading.Event()
+
+    def _used(self):
+        try:
+            v = subprocess.run(["nvidia-smi", *job_gpu(), "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout.split()
+            return float(v[0]) if v else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+
+    def _loop(self):
+        while not self._stop.wait(self.every):
+            used = self._used()
+            if used is not None:
+                self.peak = used if self.peak is None else max(self.peak, used)
+
+    def __enter__(self):
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        self._thread.join(timeout=15)
+
+
 def speeds(log):
     """The chunk lines' steps per second, in order."""
     out = []
@@ -144,11 +189,24 @@ def speeds(log):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--preset", default="a100", help="the config preset whose settings run (configs/drivers.toml)")
     ap.add_argument("--quick", action="store_true", help="shorter runs: rougher numbers")
     ap.add_argument("--out", default=str(ROOT / "runs"))
-    ap.add_argument("--steps-a", type=int, default=4_000_000, help="stage A's planned steps, for the estimate")
-    ap.add_argument("--steps-bcd", type=int, default=5_000_000, help="stages B, C and D's planned steps each, for the estimate")
+    ap.add_argument("--steps-a", type=int, help="stage A's planned steps, for the estimate (default: the preset's)")
+    ap.add_argument("--steps-bcd", type=int, help="stages B, C and D's planned steps each, for the estimate (default: the preset's)")
+    ap.add_argument("--specs-json", action="store_true", help=argparse.SUPPRESS)  # internal: the GPU specs as JSON, in a subprocess
     a = ap.parse_args()
+    if a.specs_json:
+        print(json.dumps(gpu_specs()))
+        return
+    from f1sim.drivers import presets  # pure Python: no JAX in this process
+
+    shared, own = presets.apply(presets.read(), a.preset)
+    plan = {st: (presets.steps(st, a.preset), presets.eval_every(st, a.preset)) for st in "abcd"}
+    if a.steps_a:
+        plan["a"] = (a.steps_a, plan["a"][1])
+    if a.steps_bcd:
+        plan.update({st: (a.steps_bcd, plan[st][1]) for st in "bcd"})
 
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M")
     host = socket.gethostname().split(".")[0]
@@ -169,10 +227,16 @@ def main():
         jpath.write_text(json.dumps(res, indent=1))
         tpath.write_text("\n".join(lines) + "\n")
 
-    say(f"checker on {host}: {res['gpu']} | f1sim {res['f1sim_git'][:10]}")
+    say(f"checker on {host}: {res['gpu']} | f1sim {res['f1sim_git'][:10]} | preset {a.preset}")
+    res["preset"] = a.preset
     say("\nthe GPU and what this job may use of it")
     try:
-        res["gpu_specs"] = gpu_specs()
+        # in a subprocess: JAX here would keep GPU memory for the whole check, out of the trainers' reach
+        done = subprocess.run([sys.executable, __file__, "--specs-json"], capture_output=True, text=True, timeout=600, cwd=ROOT)
+        lines_out = [x for x in done.stdout.splitlines() if x.startswith("{")]
+        if not lines_out:
+            raise RuntimeError(f"exit {done.returncode}: {done.stderr.strip()[-500:]}")
+        res["gpu_specs"] = json.loads(lines_out[-1])
         for part, vals in res["gpu_specs"].items():
             say(f"  {part}: " + "; ".join(f"{k} {v}" for k, v in vals.items() if v not in ("", None)))
     except Exception as e:  # noqa: BLE001 - the specs are extra: the speed runs go on without them
@@ -181,40 +245,53 @@ def main():
     save()
     steps_a = 4000 if a.quick else 8000
     steps_b = 3000 if a.quick else 6000
-    common = ["--generate", "10", "--eval-tracks", "2", "--replay", "200000", "--tracks-per-set", "5", "--out", str(scratch)]
+    pool = ROOT / "tracks"
+    if (pool / "index.json").exists():  # the real pool and track sets: their memory counts
+        tracks, where = ["--tracks", str(pool)], f"the track pool, {own['tracks']} tracks a set"
+    else:
+        tracks, where = ["--generate", "10", "--tracks-per-set", "5"], "10 generated tracks, 5 a set (no tracks/ pool: the real sets would add their memory)"
+    common = ["--preset", a.preset, *tracks, "--eval-tracks", "2", "--out", str(scratch)]  # the preset's full replays
+    say(f"\nsettings: batch {shared['tqc']['batch']}, n-step {shared['tqc']['n_step']}; {where}")
+
+    def peak_text(peak):
+        return f"; GPU memory in use at the peak ~{peak / 1024:.1f} GB" if peak is not None else ""
 
     # stage A: from scratch, learning at once
-    say("\nstage A (Middle alone, 64 races of one car), learning")
+    say(f"\nstage A (Middle alone, {own['races']} races of one car, replay {own['replay']:,}), learning")
     log = scratch / "a.log"
-    secs, code = run([str(BIN / "f1sim-train"), *common, "--steps", str(steps_a), "--eval-every", "100000000"], log, 1200)
+    with MemoryPeak() as mem:
+        secs, code = run([str(BIN / "f1sim-train"), *common, "--steps", str(steps_a), "--eval-every", "100000000"], log, 1200)
     sp = speeds(log)
     res["logs"]["a"] = Path(log).read_text(errors="replace")[-3000:]
     if code != 0 or len(sp) < 3:
-        say(f"  failed (exit {code}): see the log tail in the json")
+        say(f"  failed (exit {code}): see the log tail in the json" + peak_text(mem.peak))
         save()
         return
-    res["stages"]["a"] = {"steps_per_s": round(sorted(sp[2:])[len(sp[2:]) // 2], 1), "wall_s": round(secs)}
-    say(f"  {res['stages']['a']['steps_per_s']:.1f} steps/s")
+    res["stages"]["a"] = {"steps_per_s": round(sorted(sp[2:])[len(sp[2:]) // 2], 1), "wall_s": round(secs), "gpu_peak_mib": mem.peak}
+    say(f"  {res['stages']['a']['steps_per_s']:.1f} steps/s" + peak_text(mem.peak))
     save()
     init = scratch / "middle" / "stage-a" / "latest.npz"
 
     # stages B, C, D: from that driver, the warm start shortened so learning starts at once
-    for stage, what in (("b", "Middle in 16 seats, every rule"), ("c", "B plus the team orders"), ("d", "Smooth, Aggressive, Defensive together, orders on")):
+    replay_bc = presets.stage_settings("b", a.preset)[0].get("replay", own["replay_b"])
+    for stage, what in (("b", f"Middle in 16 seats of {own['races_b']} races, every rule, replay {replay_bc:,}"), ("c", "B plus the team orders"),
+                        ("d", f"Smooth, Aggressive, Defensive together, orders on, replay {own['replay_b']:,} each")):
         say(f"\nstage {stage.upper()} ({what}), learning")
         log = scratch / f"{stage}.log"
-        cmd = [str(BIN / "f1sim-train-b"), "--stage", stage, "--init-all", str(init), *common, "--steps", str(steps_b), "--eval-every", "100000000", "--critic-steps", "0", "--actor-ramp", "0", "--reference", "none"]
-        secs, code = run(cmd, log, 1500)
+        cmd = [str(BIN / "f1sim-train-b"), "--stage", stage, "--init-all", str(init), *common, "--steps", str(steps_b), "--eval-every", "100000000", "--fill", "0", "--critic-steps", "0", "--actor-ramp", "0", "--reference", "none"]
+        with MemoryPeak() as mem:
+            secs, code = run(cmd, log, 1500)
         sp = speeds(log)
         res["logs"][stage] = Path(log).read_text(errors="replace")[-3000:]
         if code != 0 or len(sp) < 3:
-            say(f"  failed (exit {code}): see the log tail in the json")
+            say(f"  failed (exit {code}): see the log tail in the json" + peak_text(mem.peak))
             save()
             continue
         txt = Path(log).read_text(errors="replace")
         m = re.search(r"eval weekend on \d+ tracks.*\(([\d,]+) steps in (\d+) s\)", txt)
         rate = re.search(r"(\d+) gradient steps? (?:per environment step|every (\d+) environment steps)", txt)
-        res["stages"][stage] = {"steps_per_s": round(sorted(sp[2:])[len(sp[2:]) // 2], 1), "wall_s": round(secs), "gradient_steps": rate.group(0) if rate else None}
-        say(f"  {res['stages'][stage]['steps_per_s']:.1f} steps/s ({res['stages'][stage]['gradient_steps']})")
+        res["stages"][stage] = {"steps_per_s": round(sorted(sp[2:])[len(sp[2:]) // 2], 1), "wall_s": round(secs), "gradient_steps": rate.group(0) if rate else None, "gpu_peak_mib": mem.peak}
+        say(f"  {res['stages'][stage]['steps_per_s']:.1f} steps/s ({res['stages'][stage]['gradient_steps']})" + peak_text(mem.peak))
         save()
 
     # the evals: the one-lap qualifying session runs to its set end whatever the cars do
@@ -228,7 +305,7 @@ from f1env.sensors import make_bank
 from f1sim import tqc
 from f1sim.drivers import env as de, evaluate, season
 from f1sim.drivers.config import load
-s = load("middle")
+s = load("middle", sys.argv[1])
 sb = dict(s.stage_b)
 tracks = [generatemap(seed=900000 + k) for k in range(10)]
 actors = [tqc.init(jax.random.PRNGKey(k), s.tqc).actor for k in range(2)]
@@ -263,7 +340,7 @@ out["alone_steps_per_s"] = 2000 / (time.time() - t)
 print(json.dumps(out))
 ''')
     log = scratch / "eval.log"
-    secs, code = run([sys.executable, str(probe)], log, 900)
+    secs, code = run([sys.executable, str(probe), a.preset], log, 900)
     txt = Path(log).read_text(errors="replace")
     m = re.findall(r"^\{.*\}$", txt, re.M)
     if code == 0 and m:
@@ -279,9 +356,10 @@ print(json.dumps(out))
     save()
 
     # the estimate: hours per stage and 24-hour jobs
-    say(f"\nestimate (A {a.steps_a:,} steps, evals every 50k; B, C, D {a.steps_bcd:,} steps each, evals every 100k)")
-    for stage, steps, every, ev in (("a", a.steps_a, 50_000, res["eval"].get("alone_min_est")), ("b", a.steps_bcd, 100_000, res["eval"].get("weekend_min_est")),
-                                    ("c", a.steps_bcd, 100_000, res["eval"].get("weekend_min_est")), ("d", a.steps_bcd, 100_000, res["eval"].get("weekend_min_est"))):
+    say(f"\nestimate (preset {a.preset}: each stage's steps and eval spacing)")
+    for stage in "abcd":
+        steps, every = plan[stage]
+        ev = res["eval"].get("alone_min_est" if stage == "a" else "weekend_min_est")
         if stage not in res["stages"]:
             continue
         train_h = steps / res["stages"][stage]["steps_per_s"] / 3600
@@ -289,7 +367,7 @@ print(json.dumps(out))
         total = train_h + eval_h
         jobs = int(-(-total // (JOB_H - 0.5)))  # half an hour a job for compiling, the warm start and saving
         res["estimate"][stage] = {"train_h": round(train_h, 1), "eval_h": round(eval_h, 1), "total_h": round(total, 1), "jobs_24h": jobs}
-        say(f"  stage {stage.upper()}: {train_h:5.1f} h training + {eval_h:4.1f} h evals = {total:5.1f} h -> {jobs} job(s) of 24 h")
+        say(f"  stage {stage.upper()}: {steps:>11,} steps, evals every {every:>7,}: {train_h:5.1f} h training + {eval_h:4.1f} h evals = {total:5.1f} h -> {jobs} job(s) of 24 h")
     say(f"\ndone in {(time.time() - t0) / 60:.1f} min")
     save()
     shutil.rmtree(scratch, ignore_errors=True)

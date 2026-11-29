@@ -1,5 +1,7 @@
 # Phase 2: the drivers. Settings every profile shares; each profile's own are in profiles/<name>.toml, and the
-# machine's (batch of races, replay size, how often to eval) in [preset.<name>].
+# machine's (batch of races, replay size, how often to eval) in [preset.<name>]. A preset's [preset.<name>.<section>]
+# tables replace that section's keys on that machine (f1sim.drivers.presets): [preset.<name>.stage_b] sets B and C,
+# [preset.<name>.stage_c] C and D.
 
 [tqc]                       # the brain (f1sim.tqc.TQCConfig); d, H0 and gamma are per profile
 critics = 5                 # N
@@ -7,7 +9,9 @@ quantiles = 25              # M: 125 atoms
 lr = 3e-4                   # actor, critics and alpha
 batch = 512                 # 256 until 2026-11-11 (stage B: one gradient step per environment step, reuse ~5.3)
 tau = 0.005
-n_step = 10                 # 0.5 s of real rewards before the critics fill in the rest with their own guess (5 until 2026-11-23; 30 and 20 collapsed: fix-n30, fix-n30fresh, fix-n20)
+n_step = 5                  # 0.25 s of real rewards before the critics fill in the rest with their own guess (2026-11-29:
+                            # with the a100 preset's replays, 6x the laptop's history, a longer window learns more from
+                            # older driving; 10 from 2026-11-23, 5 before; 30 and 20 collapsed: fix-n30, fix-n30fresh, fix-n20)
 actor_hidden = [256, 256, 256]
 critic_hidden = [512, 512, 512, 512]
 shared_encoder = true       # one input encoder for all the critics (nets.share_encoder): ~10% faster gradient steps; the
@@ -134,7 +138,7 @@ eval_tracks = [1, 6, 8, 2, 0] # the eval tracks by number (user, 2026-11-24): sh
 actor_average = 100_000     # the frozen cars' snapshots and the evals take the actor's weights averaged with this
                             # half-life (steps; 0: the training actor itself); training and the checkpoints keep the current actor
 replay = 4_000_000          # transitions in the replay with one profile learning (more: the preset's replay_b): 0.86 GB;
-                            # 4.5M ran the GPU out of memory (2026-11-11)
+                            # 4.5M ran the GPU out of memory (2026-11-11). The a100 preset sets its own ([preset.a100.stage_b])
 stuck_s = 90.0              # the stuck rule's time (f1env: 6 s), in training and the eval: a car beached in a gravel trap
                             # has time to drive out
 stuck_track_s = 6.0         # ... but a car stopped on the track is out after this long: Smooth learned to park under
@@ -190,6 +194,39 @@ steps_a = 5_000_000
 races_b = 64                # ~1,400 cars per step
 replay_b = 1_000_000
 steps_b = 5_000_000
+
+[preset.a100]               # A100-SXM4 80 GB, the openlab cluster (2026-11-29). Its checker run at the laptop's settings
+                            # (runs/benchmark-gpgpu01-20261129-1841): stage A 328 steps/s, B 121, C and D 29, JAX may use
+                            # ~73 GB, the card far from full. So each step carries 4x the laptop's races and each gradient
+                            # step 4x its batch: every stored step is still sampled as often (A ~8 times, B-D ~6), and a
+                            # step should cost about the same (measure it: sbatch scripts/cluster_check.slurm)
+races = 256                 # stage A: one car per race (laptop 64)
+replay = 100_000_000        # transitions, 216 bytes each: 21.6 GB, ~390k steps of driving (laptop: 62.5k at 4M): 6x the
+                            # laptop's history, as in every stage below. The card holds ~250M; kept for later, as n-step
+                            # returns learn from older driving the bigger the replay gets (2026-11-29)
+tracks = 100                # training tracks in a set, two sets on the GPU (~3-5 GB): a fifth of the 500-track pool at once
+rotate_every = 250_000      # environment steps between fresh sets of tracks
+chunk = 1000                # environment steps per jitted call (and per log line)
+updates = 1                 # stage A: gradient steps per environment step
+eval_every = 500_000        # stage A: an eval (~4 min) every ~25 min of training; at 50k the evals took 60% of the time
+eval_every_b = 250_000      # B-D take their [stage_b] / [stage_c] eval_every first (below)
+eval_laps = 50
+eval_seeds = 1              # stage A: the 10 eval tracks once (B-D: [stage_b] eval_seeds)
+steps_a = 10_000_000        # 2.56 billion transitions, 10x the laptop's 4M x 64; ~10 h at the checker's speed: one job
+races_b = 64                # B-D: 64 races x 22 cars, ~1,400 cars a step (laptop 16)
+replay_b = 33_000_000       # stage D: per profile, 7.1 GB each, ~100M for the three as in B and C (~103k steps of each one's 320 cars)
+steps_b = 10_000_000        # stage B: 10.2 billion learning transitions (the laptop's 5M: 1.3 billion); ~27 h: two jobs
+
+[preset.a100.tqc]
+batch = 2048                # 4x the laptop's 512 with 4x the races: the same reuse, 4x the samples in a gradient step
+
+[preset.a100.stage_b]       # stages B and C (C and D read [stage_b] first)
+replay = 100_000_000        # Middle alone in B and C: 21.6 GB, ~98k steps of 1,024 learning cars (laptop: 15.6k steps of 256)
+eval_every = 250_000        # B: an eval weekend (~6 min) every ~34 min of training; at 100k they took 30% of the time
+
+[preset.a100.stage_c]       # stages C and D
+eval_every = 100_000        # an eval weekend every ~57 min of training at 29 steps/s
+steps = 5_000_000           # C and D each: ~5 billion learning transitions, 4x the laptop's; ~53 h: three jobs each
 
 # ---- the training regime (user, 2026-11-24): A Middle alone; B Middle in a field, every rule; C Middle obeying team
 # orders; D each personality from Middle's C best. f1sim-train-b --stage b / c / d (each from the stage before's best)

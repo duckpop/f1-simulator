@@ -11,9 +11,9 @@ import numpy as np
 from ..nets import EncoderSpec
 from ..tqc import TQCConfig
 from . import env as de
-from . import rewards
+from . import presets, rewards
+from .presets import CONFIGS
 
-CONFIGS = Path(__file__).resolve().parents[3] / "configs"
 PROFILES = ("middle", "aggressive", "smooth", "defensive")
 
 
@@ -36,11 +36,8 @@ class Settings:
 
 def load(profile: str, preset: str = "laptop", configs=CONFIGS) -> Settings:
     configs = Path(configs)
-    shared = tomllib.loads((configs / "drivers.toml").read_text())
+    shared, p = presets.apply(presets.read(configs), preset)  # the preset's [preset.<name>.<section>] tables over those sections
     own = tomllib.loads((configs / "profiles" / f"{profile}.toml").read_text())
-    if preset not in shared["preset"]:
-        raise ValueError(f"no preset {preset!r} in drivers.toml (have: {', '.join(shared['preset'])})")
-    p = shared["preset"][preset]
     t, e = shared["tqc"], shared["encoder"]
     encoder = EncoderSpec(lidar_beams=de.LIDAR_BEAMS, lidar_channels=de.LIDAR_CHANNELS, conv=tuple(tuple(c) for c in e["conv"]), other_hidden=tuple(e["other_hidden"]), bf16=bool(e.get("bf16", False)))
     cfg = TQCConfig(

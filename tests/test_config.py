@@ -4,11 +4,19 @@ from f1sim.drivers import rewards
 from f1sim.drivers.config import CONFIGS, PROFILES, load
 
 
-@pytest.mark.parametrize("preset", ["laptop", "cluster"])
+@pytest.mark.parametrize("preset", ["laptop", "cluster", "a100"])
 def test_every_profile_loads(preset):
     for p in PROFILES:
         s = load(p, preset)
         assert s.tqc.obs_dim == 188 and s.tqc.act_dim == 5 and s.tqc.critics * s.tqc.quantiles == 125
+
+
+def test_the_a100_preset_sets_its_own_batch_and_stage_values():
+    laptop, a100 = load("middle", "laptop"), load("middle", "a100")
+    assert (laptop.tqc.batch, a100.tqc.batch) == (512, 2048) and laptop.tqc.n_step == a100.tqc.n_step == 5
+    assert (laptop.env.races, a100.env.races) == (64, 256)
+    assert (laptop.stage_b["replay"], a100.stage_b["replay"]) == (4_000_000, 100_000_000)
+    assert a100.stage_c["steps"] == 5_000_000 and "tqc" not in a100.preset  # the tables went to their sections
 
 
 def test_profiles_match_the_spec():
