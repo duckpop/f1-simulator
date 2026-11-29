@@ -208,24 +208,27 @@ tracks = 100                # training tracks in a set, two sets on the GPU (~3-
 rotate_every = 250_000      # environment steps between fresh sets of tracks
 chunk = 1000                # environment steps per jitted call (and per log line)
 updates = 1                 # stage A: gradient steps per environment step
-eval_every = 500_000        # stage A: an eval (~4 min) every ~25 min of training; at 50k the evals took 60% of the time
-eval_every_b = 250_000      # B-D take their [stage_b] / [stage_c] eval_every first (below)
+eval_every = 250_000        # stage A: an eval (~4 min) every ~13 min of training, ~24% of the time (user, 2026-11-29: twice
+                            # as often as 500k; at 50k the evals took 60%)
+eval_every_b = 125_000      # B-D take their [stage_b] / [stage_c] eval_every first (below)
 eval_laps = 50
 eval_seeds = 1              # stage A: the 10 eval tracks once (B-D: [stage_b] eval_seeds)
-steps_a = 10_000_000        # 2.56 billion transitions, 10x the laptop's 4M x 64; ~10 h at the checker's speed: one job
+steps_a = 10_000_000        # 2.56 billion transitions, 10x the laptop's 4M x 64; ~11 h at the checker's speed: one job
 races_b = 64                # B-D: 64 races x 22 cars, ~1,400 cars a step (laptop 16)
 replay_b = 33_000_000       # stage D: per profile, 7.1 GB each, ~100M for the three as in B and C (~103k steps of each one's 320 cars)
-steps_b = 10_000_000        # stage B: 10.2 billion learning transitions (the laptop's 5M: 1.3 billion); ~27 h: two jobs
+steps_b = 10_000_000        # stage B: 10.2 billion learning transitions (the laptop's 5M: 1.3 billion); ~31 h: two jobs
 
 [preset.a100.tqc]
 batch = 2048                # 4x the laptop's 512 with 4x the races: the same reuse, 4x the samples in a gradient step
 
 [preset.a100.stage_b]       # stages B and C (C and D read [stage_b] first)
 replay = 100_000_000        # Middle alone in B and C: 21.6 GB, ~98k steps of 1,024 learning cars (laptop: 15.6k steps of 256)
-eval_every = 250_000        # B: an eval weekend (~6 min) every ~34 min of training; at 100k they took 30% of the time
+eval_every = 125_000        # B: an eval weekend (~6 min) every ~17 min of training, ~25% of the time (user, 2026-11-29)
 
 [preset.a100.stage_c]       # stages C and D
-eval_every = 100_000        # an eval weekend every ~57 min of training at 29 steps/s
+eval_every = 100_000        # an eval weekend every ~57 min of training at 29 steps/s, ~9% of the time (user, 2026-11-29);
+                            # not more often: the evals take the averaged actor (actor_average, a 100k half-life), so at
+                            # 50k each would re-test ~70% the same driver
 steps = 5_000_000           # C and D each: ~5 billion learning transitions, 4x the laptop's; ~53 h: three jobs each
 
 # ---- the training regime (user, 2026-11-24): A Middle alone; B Middle in a field, every rule; C Middle obeying team

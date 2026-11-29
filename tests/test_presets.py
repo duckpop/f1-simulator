@@ -18,7 +18,7 @@ def test_a_preset_table_replaces_its_sections_keys_on_that_machine_only():
 
 def test_stage_b_values_set_b_and_c_and_stage_c_values_c_and_d():
     assert [presets.steps(s, "a100") for s in "abcd"] == [10_000_000, 10_000_000, 5_000_000, 5_000_000]
-    assert [presets.eval_every(s, "a100") for s in "abcd"] == [500_000, 250_000, 100_000, 100_000]
+    assert [presets.eval_every(s, "a100") for s in "abcd"] == [250_000, 125_000, 100_000, 100_000]
     assert [presets.steps(s, "laptop") for s in "abcd"] == [400_000, 200_000, 200_000, 200_000]
     assert presets.stage_settings("c", "a100")[0]["replay"] == 100_000_000  # B's, read first
 
