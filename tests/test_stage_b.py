@@ -229,3 +229,12 @@ def test_frozen_cars_take_their_own_snapshots_action():
         got = np.asarray(stage_b.pool_actions(pool_k, pool_of, obs, enc))
         want = np.stack([np.stack([np.asarray(nets.actor_mean(actors[int(pool_of[r, f])], enc, obs[r, f][None]))[0] for f in range(frozen)]) for r in range(races)])
         np.testing.assert_allclose(got, want, atol=1e-5)
+
+
+def test_a_resumed_run_carries_the_entropy_ramp_on():
+    from f1sim.drivers.stage_b import resumed_ramp
+
+    assert resumed_ramp([-2.0], [-5.0], 500_000, 0) == ([-2.0], 500_000)  # a fresh run: the whole ramp
+    assert resumed_ramp([-2.0], [-5.0], 500_000, 2_400_000) == ([-5.0], 0)  # past it: the stage's target, no ramp
+    h, left = resumed_ramp([-2.0, -1.5], [-5.0, -4.5], 500_000, 300_000)  # mid-ramp: from where it was
+    assert left == 200_000 and h == pytest.approx([-3.8, -3.3])

@@ -265,6 +265,16 @@ def average_in(avg, actor, share):
     return jax.tree.map(lambda m, x: m + share * (x - m), avg, actor)
 
 
+def resumed_ramp(h_from: list, h_to: list, ramp: int, done: int) -> tuple[list, int]:
+    """The target-entropy ramp of a run resumed at stage step `done`: (where each profile's target starts, the steps
+    left). Each job counts its steps from 0, so without this every continued job started the ramp over from stage A's
+    targets (2026-11-29). Past the ramp: at the stage's targets, no ramp left."""
+    if ramp <= 0 or done <= 0:
+        return list(h_from), ramp
+    share = min(done / ramp, 1.0)
+    return [h + share * (t - h) for h, t in zip(h_from, h_to)], int(round(ramp * (1.0 - share)))
+
+
 def updates_for(sb: dict, default: int, stored_per_step: int, batch: int) -> int:
     """Gradient steps per environment step: enough for each stored step to be sampled `reuse` times on average
     (reuse x stored steps per environment step / batch), or the preset's `updates` without a reuse."""
@@ -477,6 +487,11 @@ def main(argv=None):
     print(f"warm start: the replay fills to {100 * ws['fill']:.0f}% (step {learn_from:,}), then the critics learn alone for {ws['critic_steps']:,} gradient steps (to step {actor_from:,}), then the actors and temperatures ramp up to full over {ws['actor_ramp']:,} (to step {full_from:,})")
     weights = np.stack([s.weights for s in settings])
     h_from = [s.tqc.target_entropy for s in settings]
+    if a.resume and entropy_ramp:  # the ramp carries on from the stage's own steps, not this job's
+        done_before = min(checkpoint.meta(Path(a.out) / s.profile / sub / "latest.npz").get("env_steps", 0) for s in settings)
+        h_from, entropy_ramp = resumed_ramp(h_from, [c.target_entropy for c in cfgs], entropy_ramp, done_before)
+        if not entropy_ramp:
+            print(f"target entropy: {', '.join(f'{c.target_entropy:g}' for c in cfgs)} (the ramp ended before step {done_before:,})")
     chunk = make_chunk(cfgs, env_cfg, seats, weights, p["chunk"], updates, plan, stored, stride=every, entropy_from=h_from, entropy_ramp=entropy_ramp)
     if entropy_ramp and sb.get("entropy_shift"):
         print(f"target entropy: from {', '.join(f'{h:g}' for h in h_from)} to {', '.join(f'{c.target_entropy:g}' for c in cfgs)} over {entropy_ramp:,} steps from step {actor_from:,}")
