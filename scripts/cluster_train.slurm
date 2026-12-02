@@ -13,7 +13,7 @@
 #   CONTINUE=1   carry the stage on from its own latest.npz, at its step count (after a time limit or a stop)
 #   FROM=<path>  start the stage from this checkpoint (stage D: every personality from it); its steps count from 0
 #   STEPS=<n>    the stage's environment steps in all, continuations included (A: 4M, B-D: 5M by default)
-#   PRESET=laptop  the config preset (laptop: the laptop runs' settings; cluster: the older cluster preset)
+#   PRESET=cluster  the config preset (cluster: the A100's, drivers.toml [preset.cluster]; laptop: the laptop's)
 # With neither CONTINUE nor FROM a stage starts fresh: A from scratch, B-D from Middle's best of the stage before.
 # A stage that already has checkpoints is not started fresh over them: give CONTINUE=1, or move them away first.
 # 15 minutes before the time limit SLURM sends SIGTERM: the trainer stops after its current chunk and saves
@@ -36,7 +36,7 @@ STAGE=${1:-${STAGE:-}}
 case "$STAGE" in a|b|c|d) ;; *) echo "give the stage: a, b, c or d"; exit 1 ;; esac
 cd "${SLURM_SUBMIT_DIR:-$PWD}"
 mkdir -p runs
-PRESET=${PRESET:-laptop}
+PRESET=${PRESET:-cluster}
 CONTINUE=${CONTINUE:-0}
 FROM=${FROM:-}
 if [ "$STAGE" = a ]; then STEPS=${STEPS:-4000000}; else STEPS=${STEPS:-5000000}; fi
