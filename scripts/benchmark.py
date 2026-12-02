@@ -3,13 +3,16 @@ from them how long each stage takes and how many 24-hour jobs it needs. About 15
 
     python scripts/benchmark.py                 # results in runs/benchmark-<host>-<time>.json and .txt
     python scripts/benchmark.py --quick         # shorter runs (~6 min), rougher numbers
+    python scripts/benchmark.py --preset cluster --tracks tracks   # as the real runs: the preset's races, batch,
+                                                # replays and tracks per set from the pool (sizes only the A100 holds)
 
 How: it runs the real trainers for a few thousand steps each, with every stage's own settings (stage A: 64 races of
 one car; B: Middle in 16 seats; C: B plus the team orders; D: Smooth, Aggressive and Defensive together), on
 generated tracks and from a fresh driver, into a scratch folder, and reads their steps per second once learning is
 under way (the warm start shortened to get there). The evals' speed comes from their fixed-length qualifying session,
 scaled by how much slower trained drivers make each step (measured on the laptop). Results are written after every
-part, so a cut-short job keeps what it measured. Send both files back.
+part, so a cut-short job keeps what it measured. Send both files back. With --tracks the trainers run at the preset's
+full sizes (replays, tracks per set) on the pool, so the GPU memory peak (sampled with nvidia-smi) is the real one.
 """
 
 from __future__ import annotations
@@ -24,7 +27,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,15 +126,47 @@ def git(path, *args):
         return ""
 
 
+def gpu_used_mib():
+    """This job's GPU's memory in use (nvidia-smi, MiB; the first GPU CUDA_VISIBLE_DEVICES names), or None."""
+    gpu = (os.environ.get("CUDA_VISIBLE_DEVICES") or "0").split(",")[0]
+    try:
+        out = subprocess.run(["nvidia-smi", f"--id={gpu}", "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout
+        return float(out.strip().splitlines()[0])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+PEAK = {"mib": None}  # the GPU memory peak of the last run()
+
+
 def run(cmd, log, timeout):
-    """Run a trainer; (seconds, exit code). Its output goes to `log`."""
+    """Run a trainer; (seconds, exit code). Its output goes to `log`; its GPU memory peak (sampled every 2 s, less
+    what was in use before it started) to PEAK."""
     t = time.time()
+    base = gpu_used_mib()
+    peak, done = [None], threading.Event()
+
+    def watch():
+        while not done.wait(2.0):
+            m = gpu_used_mib()
+            if m is not None and (peak[0] is None or m > peak[0]):
+                peak[0] = m
+
+    w = threading.Thread(target=watch, daemon=True)
+    w.start()
     with open(log, "w") as f:
         try:
             code = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, timeout=timeout, cwd=ROOT).returncode
         except subprocess.TimeoutExpired:
             code = -9
+    done.set()
+    w.join()
+    PEAK["mib"] = None if peak[0] is None else peak[0] - (base or 0.0)
     return time.time() - t, code
+
+
+def peak_text():
+    return "" if PEAK["mib"] is None else f", GPU memory peak {PEAK['mib'] / 1024:.1f} GB"
 
 
 def speeds(log):
@@ -145,10 +182,16 @@ def speeds(log):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--quick", action="store_true", help="shorter runs: rougher numbers")
+    ap.add_argument("--preset", default="laptop", help="the config preset the trainers run with (drivers.toml [preset.<name>])")
+    ap.add_argument("--tracks", help="the track pool: the trainers run at the preset's full sizes on it (default: 10 generated tracks, small replays)")
     ap.add_argument("--out", default=str(ROOT / "runs"))
     ap.add_argument("--steps-a", type=int, default=4_000_000, help="stage A's planned steps, for the estimate")
     ap.add_argument("--steps-bcd", type=int, default=5_000_000, help="stages B, C and D's planned steps each, for the estimate")
+    ap.add_argument("--specs-only", action="store_true", help=argparse.SUPPRESS)  # gpu_specs() as JSON (the checker runs it apart)
     a = ap.parse_args()
+    if a.specs_only:
+        print(json.dumps(gpu_specs()))
+        return
 
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M")
     host = socket.gethostname().split(".")[0]
@@ -157,7 +200,8 @@ def main():
     jpath, tpath = out / f"benchmark-{host}-{stamp}.json", out / f"benchmark-{host}-{stamp}.txt"
     scratch = Path(tempfile.mkdtemp(prefix="f1bench-"))
     t0 = time.time()
-    res = {"host": host, "when": stamp, "gpu": gpu_info(), "f1sim_git": git(ROOT, "rev-parse", "HEAD"), "stages": {}, "eval": {}, "estimate": {}, "logs": {}}
+    res = {"host": host, "when": stamp, "gpu": gpu_info(), "f1sim_git": git(ROOT, "rev-parse", "HEAD"), "preset": a.preset, "tracks": a.tracks, "stages": {}, "eval": {}, "estimate": {}, "logs": {}}
+    pre = tomllib.loads((ROOT / "configs" / "drivers.toml").read_text())["preset"][a.preset]
     lines = []
 
     def say(msg):
@@ -169,10 +213,16 @@ def main():
         jpath.write_text(json.dumps(res, indent=1))
         tpath.write_text("\n".join(lines) + "\n")
 
-    say(f"checker on {host}: {res['gpu']} | f1sim {res['f1sim_git'][:10]}")
+    say(f"checker on {host}: {res['gpu']} | f1sim {res['f1sim_git'][:10]} | preset {a.preset}" + (f", full sizes on {a.tracks}" if a.tracks else ", small replays on generated tracks"))
     say("\nthe GPU and what this job may use of it")
     try:
-        res["gpu_specs"] = gpu_specs()
+        # in a process of its own: JAX keeps the memory it took (75% of the card by default) until its process ends,
+        # and the trainers started after it would get only the rest (the 2026-11-29 check ran B-D so)
+        out = subprocess.run([sys.executable, __file__, "--specs-only"], capture_output=True, text=True, timeout=600, cwd=ROOT)
+        found = re.findall(r"^\{.*\}$", out.stdout, re.M)
+        if out.returncode != 0 or not found:
+            raise RuntimeError((out.stderr or out.stdout)[-500:])
+        res["gpu_specs"] = json.loads(found[-1])
         for part, vals in res["gpu_specs"].items():
             say(f"  {part}: " + "; ".join(f"{k} {v}" for k, v in vals.items() if v not in ("", None)))
     except Exception as e:  # noqa: BLE001 - the specs are extra: the speed runs go on without them
@@ -181,10 +231,13 @@ def main():
     save()
     steps_a = 4000 if a.quick else 8000
     steps_b = 3000 if a.quick else 6000
-    common = ["--generate", "10", "--eval-tracks", "2", "--replay", "200000", "--tracks-per-set", "5", "--out", str(scratch)]
+    if a.tracks:  # as the real runs: the pool, the preset's replays and tracks per set
+        common = ["--tracks", a.tracks, "--eval-tracks", "2", "--preset", a.preset, "--out", str(scratch)]
+    else:
+        common = ["--generate", "10", "--eval-tracks", "2", "--replay", "200000", "--tracks-per-set", "5", "--preset", a.preset, "--out", str(scratch)]
 
     # stage A: from scratch, learning at once
-    say("\nstage A (Middle alone, 64 races of one car), learning")
+    say(f"\nstage A (Middle alone, {pre['races']} races of one car), learning")
     log = scratch / "a.log"
     secs, code = run([str(BIN / "f1sim-train"), *common, "--steps", str(steps_a), "--eval-every", "100000000"], log, 1200)
     sp = speeds(log)
@@ -193,17 +246,17 @@ def main():
         say(f"  failed (exit {code}): see the log tail in the json")
         save()
         return
-    res["stages"]["a"] = {"steps_per_s": round(sorted(sp[2:])[len(sp[2:]) // 2], 1), "wall_s": round(secs)}
-    say(f"  {res['stages']['a']['steps_per_s']:.1f} steps/s")
+    res["stages"]["a"] = {"steps_per_s": round(sorted(sp[2:])[len(sp[2:]) // 2], 1), "wall_s": round(secs), "gpu_peak_gb": PEAK["mib"] and round(PEAK["mib"] / 1024, 1)}
+    say(f"  {res['stages']['a']['steps_per_s']:.1f} steps/s{peak_text()}")
     save()
     init = scratch / "middle" / "stage-a" / "latest.npz"
 
     # stages B, C, D: from that driver, the warm start shortened so learning starts at once
-    for stage, what in (("b", "Middle in 16 seats, every rule"), ("c", "B plus the team orders"), ("d", "Smooth, Aggressive, Defensive together, orders on")):
+    for stage, what in (("b", f"Middle in 16 seats of {pre['races_b']} races, every rule"), ("c", "B plus the team orders"), ("d", "Smooth, Aggressive, Defensive together, orders on")):
         say(f"\nstage {stage.upper()} ({what}), learning")
         log = scratch / f"{stage}.log"
-        cmd = [str(BIN / "f1sim-train-b"), "--stage", stage, "--init-all", str(init), *common, "--steps", str(steps_b), "--eval-every", "100000000", "--critic-steps", "0", "--actor-ramp", "0", "--reference", "none"]
-        secs, code = run(cmd, log, 1500)
+        cmd = [str(BIN / "f1sim-train-b"), "--stage", stage, "--init-all", str(init), *common, "--steps", str(steps_b), "--eval-every", "100000000", "--critic-steps", "0", "--actor-ramp", "0", "--fill", "0", "--reference", "none"]
+        secs, code = run(cmd, log, 2400)
         sp = speeds(log)
         res["logs"][stage] = Path(log).read_text(errors="replace")[-3000:]
         if code != 0 or len(sp) < 3:
@@ -213,8 +266,8 @@ def main():
         txt = Path(log).read_text(errors="replace")
         m = re.search(r"eval weekend on \d+ tracks.*\(([\d,]+) steps in (\d+) s\)", txt)
         rate = re.search(r"(\d+) gradient steps? (?:per environment step|every (\d+) environment steps)", txt)
-        res["stages"][stage] = {"steps_per_s": round(sorted(sp[2:])[len(sp[2:]) // 2], 1), "wall_s": round(secs), "gradient_steps": rate.group(0) if rate else None}
-        say(f"  {res['stages'][stage]['steps_per_s']:.1f} steps/s ({res['stages'][stage]['gradient_steps']})")
+        res["stages"][stage] = {"steps_per_s": round(sorted(sp[2:])[len(sp[2:]) // 2], 1), "wall_s": round(secs), "gradient_steps": rate.group(0) if rate else None, "gpu_peak_gb": PEAK["mib"] and round(PEAK["mib"] / 1024, 1)}
+        say(f"  {res['stages'][stage]['steps_per_s']:.1f} steps/s ({res['stages'][stage]['gradient_steps']}){peak_text()}")
         save()
 
     # the evals: the one-lap qualifying session runs to its set end whatever the cars do
@@ -228,7 +281,7 @@ from f1env.sensors import make_bank
 from f1sim import tqc
 from f1sim.drivers import env as de, evaluate, season
 from f1sim.drivers.config import load
-s = load("middle")
+s = load("middle", sys.argv[1])
 sb = dict(s.stage_b)
 tracks = [generatemap(seed=900000 + k) for k in range(10)]
 actors = [tqc.init(jax.random.PRNGKey(k), s.tqc).actor for k in range(2)]
@@ -246,15 +299,16 @@ n, t = times["one-lap"][-1]
 out["weekend_steps_per_s"] = n / t
 # stage A's eval: 20 races of one car, timed over a fixed number of steps
 bank = make_bank(tracks)
-ecfg = evaluate.eval_config(10, s.preset["eval_laps"])
-st, obs = de.compiled("reset", ecfg)(bank, jax.random.PRNGKey(1), tid=jax.numpy.arange(10))
+n_alone = 10 * int(s.preset["eval_seeds"])  # each eval track eval_seeds times, side by side
+ecfg = evaluate.eval_config(n_alone, s.preset["eval_laps"])
+st, obs = de.compiled("reset", ecfg)(bank, jax.random.PRNGKey(1), tid=jax.numpy.arange(n_alone) % 10)
 import jax.numpy as jnp
 @jax.jit
 def go(st, obs, key):
     def body(c, k):
         st, obs = c
         a = tqc.act(actors[0], s.tqc, obs.reshape(-1, de.OBS), k, mean=True)
-        st, obs, _, _ = de.step(bank, st, a.reshape(10, 1, de.ACTIONS), k, ecfg)
+        st, obs, _, _ = de.step(bank, st, a.reshape(n_alone, 1, de.ACTIONS), k, ecfg)
         return (st, obs), None
     return jax.lax.scan(body, (st, obs), jax.random.split(key, 2000))[0]
 st, obs = go(st, obs, jax.random.PRNGKey(2)); jax.block_until_ready(obs)
@@ -263,7 +317,7 @@ out["alone_steps_per_s"] = 2000 / (time.time() - t)
 print(json.dumps(out))
 ''')
     log = scratch / "eval.log"
-    secs, code = run([sys.executable, str(probe)], log, 900)
+    secs, code = run([sys.executable, str(probe), a.preset], log, 900)
     txt = Path(log).read_text(errors="replace")
     m = re.findall(r"^\{.*\}$", txt, re.M)
     if code == 0 and m:
@@ -272,7 +326,7 @@ print(json.dumps(out))
         res["eval"] = {"weekend_steps_per_s_untrained": round(e["weekend_steps_per_s"]), "weekend_min_est": round(EVAL_STEPS_B / wk / 60, 1),
                        "alone_steps_per_s_untrained": round(e["alone_steps_per_s"]), "alone_min_est": round(EVAL_STEPS_A / al / 60, 1)}
         say(f"  stage B-D eval weekend (5 tracks x 2): ~{res['eval']['weekend_min_est']} min each")
-        say(f"  stage A eval (alone, 10 tracks): ~{res['eval']['alone_min_est']} min each")
+        say(f"  stage A eval (alone, 10 tracks x {pre['eval_seeds']}): ~{res['eval']['alone_min_est']} min each")
     else:
         res["logs"]["eval"] = txt[-3000:]
         say(f"  failed (exit {code}): see the log tail in the json")

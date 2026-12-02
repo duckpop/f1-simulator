@@ -54,7 +54,7 @@ def load(profile: str, preset: str = "laptop", configs=CONFIGS) -> Settings:
         n_step=t["n_step"],
         target_entropy=own["target_entropy"],
         lr=t["lr"],
-        batch=t["batch"],
+        batch=int(p.get("batch", t["batch"])),  # a preset may set its own (the A100: 2048)
         tau=t["tau"],
         actor_hidden=tuple(t["actor_hidden"]),
         critic_hidden=tuple(t["critic_hidden"]),

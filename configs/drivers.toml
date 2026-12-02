@@ -133,7 +133,7 @@ eval_tracks = [1, 6, 8, 2, 0] # the eval tracks by number (user, 2026-11-24): sh
                             # set the whole batch's race clock
 actor_average = 100_000     # the frozen cars' snapshots and the evals take the actor's weights averaged with this
                             # half-life (steps; 0: the training actor itself); training and the checkpoints keep the current actor
-replay = 4_000_000          # transitions in the replay with one profile learning (more: the preset's replay_b): 0.86 GB;
+replay = 4_000_000          # transitions in the replay with one profile learning (a preset's replay_alone over it): 0.86 GB;
                             # 4.5M ran the GPU out of memory (2026-11-11)
 stuck_s = 90.0              # the stuck rule's time (f1env: 6 s), in training and the eval: a car beached in a gravel trap
                             # has time to drive out
@@ -175,23 +175,25 @@ replay_b = 1_100_000        # stage B: per profile, 0.24 GB each: 4.4M for the f
                             # (it peaked at 3.6 of the ~3.77 GB JAX may use); one profile alone: [stage_together] replay
 steps_b = 200_000
 
-[preset.cluster]            # openlab's A100 80 GB (2026-12-02): the laptop's learning settings, which the checker timed
-                            # there (stage A 328 steps/s, B 121), with the room the card has for tracks and the replay
-races = 64                  # stage A: one car per race (as on the laptop: more races change how much each step learns)
-replay = 4_000_000          # stage A, as on the laptop (0.86 GB)
-tracks = 100                # training tracks in a set, two sets on the GPU (~24 MB a track: ~5 GB); the laptop's 20 saw
-                            # the 500-track pool only every 2.5M steps
+[preset.cluster]            # openlab's A100 80 GB (user, 2026-12-02): races and batch 4x the laptop's together, so each
+                            # stored step is still sampled as often (stage A ~8 times, B-D [stage_b] reuse); replays
+                            # kept to over an hour of racing per seat; ~21 GB of replay at most (JAX may use ~73 GB)
+batch = 2048                # every stage's gradient steps (the laptop's [tqc] 512)
+races = 256                 # stage A: one car per race, 1 gradient step per environment step (256 stored per step)
+replay = 64_000_000         # stage A: 250k steps x 256 cars, 3.5 h of racing per seat, 13.8 GB
+tracks = 100                # training tracks in a set, two sets on the GPU (~24 MB a track: ~5 GB)
 rotate_every = 100_000      # environment steps between fresh sets of tracks
 chunk = 1000                # environment steps per jitted call (and per log line)
 updates = 1                 # gradient steps per environment step (stage A)
-eval_every = 50_000         # stage A: ~4 min an eval on the A100, 5.5 h of a 4M run
+eval_every = 50_000         # stage A
 eval_every_b = 100_000      # stages B-D when [stage_b] has no eval_every (it has: 100k)
 eval_laps = 50              # every eval race
-eval_seeds = 1              # stage A ([stage_b] has its own 2)
+eval_seeds = 2              # stage A: each eval track twice (20 races side by side, about the time of 10 on the A100)
 steps_a = 4_000_000         # stage A, at most, environment steps (the job script's STEPS decides)
-races_b = 16                # stages B-D: races per batch (x 22 cars), as on the laptop and in the checker
-replay_b = 4_000_000        # stage D: per personality, the 4M stages B and C give Middle alone ([stage_b] replay):
-                            # 0.86 GB each, 2.6 GB for the three (the laptop had to cut them to 1.1M)
+races_b = 64                # stages B-D: races per batch (x 22 cars); Middle alone 16 learners a race: 1,024 stored
+                            # per step, 3 gradient steps per step at reuse 5.34 (as the laptop's 16 races at 512)
+replay_alone = 96_000_000   # stages B and C (Middle alone): 94k steps x 1,024 seats, 78 min of racing per seat, 20.7 GB
+replay_b = 32_000_000       # stage D: per personality (5 seats a race each): 100k steps, 83 min a seat, 6.9 GB each, 20.7 GB
 steps_b = 5_000_000
 
 # ---- the training regime (user, 2026-11-24): A Middle alone; B Middle in a field, every rule; C Middle obeying team
