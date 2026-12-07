@@ -38,15 +38,29 @@ def dense_init(key, n_in: int, n_out: int):
     return {"w": _uniform(kw, (n_in, n_out), bound), "b": _uniform(kb, (n_out,), bound)}
 
 
-def mlp_init(key, sizes):
-    """sizes: [inputs, hidden..., outputs]."""
+def mlp_init(key, sizes, layer_norm: bool = False):
+    """sizes: [inputs, hidden..., outputs]. layer_norm: every hidden layer also gets a LayerNorm's gain "g" and
+    offset "o" (`layer`), as in BRO (2024): wide networks keep learning where plain ones degrade."""
     keys = jax.random.split(key, len(sizes) - 1)
-    return [dense_init(k, a, b) for k, a, b in zip(keys, sizes[:-1], sizes[1:])]
+    layers = [dense_init(k, a, b) for k, a, b in zip(keys, sizes[:-1], sizes[1:])]
+    if layer_norm:
+        for p in layers[:-1]:
+            p["g"], p["o"] = jnp.ones_like(p["b"]), jnp.zeros_like(p["b"])
+    return layers
+
+
+def layer(p, x, bf16: bool = False):
+    """One dense layer before its ReLU: x W + b, then a LayerNorm over the units when the layer has one."""
+    x = (jnp.dot(x.astype(jnp.bfloat16), p["w"].astype(jnp.bfloat16), preferred_element_type=jnp.float32) if bf16 else x @ p["w"]) + p["b"]
+    if "g" in p:
+        mean = jnp.mean(x, axis=-1, keepdims=True)
+        x = (x - mean) * jax.lax.rsqrt(jnp.var(x, axis=-1, keepdims=True) + 1e-5) * p["g"] + p["o"]
+    return x
 
 
 def mlp(layers, x, last_relu: bool = False, bf16: bool = False):
     for i, p in enumerate(layers):
-        x = (jnp.dot(x.astype(jnp.bfloat16), p["w"].astype(jnp.bfloat16), preferred_element_type=jnp.float32) if bf16 else x @ p["w"]) + p["b"]
+        x = layer(p, x, bf16)
         if i < len(layers) - 1 or last_relu:
             x = jax.nn.relu(x)
     return x
@@ -92,10 +106,10 @@ def encode(params, spec: EncoderSpec, obs):
 # ---- the actor: a tanh-squashed Gaussian -------------------------------------------------------------------------
 
 
-def actor_init(key, spec: EncoderSpec, obs_dim: int, act_dim: int, hidden):
+def actor_init(key, spec: EncoderSpec, obs_dim: int, act_dim: int, hidden, layer_norm: bool = False):
     k_enc, k_head = jax.random.split(key)
     enc, n = encoder_init(k_enc, spec, obs_dim)
-    return {"enc": enc, "head": mlp_init(k_head, [n, *hidden, 2 * act_dim])}
+    return {"enc": enc, "head": mlp_init(k_head, [n, *hidden, 2 * act_dim], layer_norm)}
 
 
 def actor_dist(params, spec: EncoderSpec, obs):
@@ -123,15 +137,15 @@ def actor_mean(params, spec: EncoderSpec, obs):
 # ---- the critics: an ensemble of quantile networks ---------------------------------------------------------------
 
 
-def critic_init(key, spec: EncoderSpec, obs_dim: int, act_dim: int, hidden, quantiles: int):
+def critic_init(key, spec: EncoderSpec, obs_dim: int, act_dim: int, hidden, quantiles: int, layer_norm: bool = False):
     k_enc, k_head = jax.random.split(key)
     enc, n = encoder_init(k_enc, spec, obs_dim)
-    return {"enc": enc, "head": mlp_init(k_head, [n + act_dim, *hidden, quantiles])}
+    return {"enc": enc, "head": mlp_init(k_head, [n + act_dim, *hidden, quantiles], layer_norm)}
 
 
-def ensemble_init(key, n: int, spec: EncoderSpec, obs_dim: int, act_dim: int, hidden, quantiles: int, shared: bool = False):
+def ensemble_init(key, n: int, spec: EncoderSpec, obs_dim: int, act_dim: int, hidden, quantiles: int, shared: bool = False, layer_norm: bool = False):
     """n critics' parameters, stacked on a leading axis; shared: one encoder for all n (`share_encoder`'s layout)."""
-    critics = jax.vmap(lambda k: critic_init(k, spec, obs_dim, act_dim, hidden, quantiles))(jax.random.split(key, n))
+    critics = jax.vmap(lambda k: critic_init(k, spec, obs_dim, act_dim, hidden, quantiles, layer_norm))(jax.random.split(key, n))
     return share_encoder(critics) if shared else critics
 
 

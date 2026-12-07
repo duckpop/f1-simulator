@@ -27,7 +27,7 @@ def _hidden(net, spec, obs, action=None):
     def through(head, x):
         out = []
         for layer in head[:-1]:
-            x = jax.nn.relu(x @ layer["w"] + layer["b"])
+            x = jax.nn.relu(nets.layer(layer, x))
             out.append(x)
         return out
 
@@ -106,6 +106,11 @@ def revive(net, spec, obs, action=None, twin=None, seed: int = 0, tolerance: flo
         fires = [a | b for a, b in zip(fires, firing(twin, spec, obs, action))]
     dead = [~f for f in fires]
     report = {"alive": [int(f.sum()) for f in fires], "revived": [int(d.sum()) for d in dead], "units": [int(f.size) for f in fires], "change": 0.0, "refused": False}
+    if "g" in net["head"][0]:
+        # LayerNorm ties a layer's units together: new weights into one unit move every unit's output, so a revive
+        # can't leave the network computing what it did. LayerNorm is itself the cure for dead units: count only.
+        report["revived"] = [0] * len(dead)
+        return net, twin, report
     if not any(report["revived"]):
         return net, twin, report
     new, new_twin = renew(net, dead, seed), None if twin is None else renew(twin, dead, seed)

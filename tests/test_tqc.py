@@ -183,3 +183,26 @@ def test_a_shared_encoder_reads_the_inputs_once_for_every_critic():
     new, m = jax.jit(lambda a, b, key: tqc.update(a, cfg, b, key))(agent, batch, k[3])
     assert all(np.isfinite(float(v)) for v in m.values()) and nets.is_shared(new.critic) and nets.is_shared(new.target)
     assert float(jnp.max(jnp.abs(new.critic["shared"]["other"][0]["w"] - agent.critic["shared"]["other"][0]["w"]))) > 0  # the encoder learns
+
+
+def test_layer_norm_normalises_each_hidden_layer():
+    layers = nets.mlp_init(jax.random.PRNGKey(0), [6, 32, 32, 3], layer_norm=True)
+    assert all("g" in p for p in layers[:-1]) and "g" not in layers[-1]
+    x = 50.0 * jax.random.normal(jax.random.PRNGKey(1), (4, 6)) + 7.0
+    h = nets.layer(layers[0], x)
+    np.testing.assert_allclose(np.asarray(h.mean(-1)), 0.0, atol=1e-4)
+    np.testing.assert_allclose(np.asarray(h.std(-1)), 1.0, atol=1e-2)
+    assert "g" not in nets.mlp_init(jax.random.PRNGKey(0), [6, 32, 3])[0]  # off by default: older checkpoints read as before
+
+
+def test_layer_norm_and_gradient_clipping_in_an_update():
+    cfg = small(layer_norm=True, grad_clip=1e-3)
+    agent = tqc.init(jax.random.PRNGKey(0), cfg)
+    assert "g" in agent.actor["head"][0] and "g" in agent.critic["head"][0]
+    k = jax.random.split(jax.random.PRNGKey(1), 4)
+    batch = tqc.Batch(jax.random.normal(k[0], (8, 6)), jax.random.uniform(k[1], (8, 2), minval=-1, maxval=1), 100.0 * jnp.ones(8), jnp.full(8, 0.99), jax.random.normal(k[2], (8, 6)))
+    new, m = jax.jit(lambda a, b, key: tqc.update(a, cfg, b, key))(agent, batch, k[3])
+    assert all(np.isfinite(float(v)) for v in m.values()) and float(m["grad_norm"]) > 1e-3
+    # Adam's first step is ~lr per weight whatever the gradient's size; clipped, the gradient's direction still sets it
+    moved = max(float(jnp.max(jnp.abs(a - b))) for a, b in zip(jax.tree.leaves(agent.critic), jax.tree.leaves(new.critic)))
+    assert 0.0 < moved <= 1.01 * cfg.lr

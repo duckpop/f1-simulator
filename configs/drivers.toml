@@ -10,8 +10,12 @@ lr = 3e-4                   # actor, critics and alpha
 batch = 512                 # 256 until 2026-11-11 (stage B: one gradient step per environment step, reuse ~5.3)
 tau = 0.005
 n_step = 5                  # decisions (0.1 s each since 2026-12-06; 10 at 20 Hz before): 0.5 s of real rewards before the critics fill in the rest with their own guess (5 until 2026-11-23; 30 and 20 collapsed: fix-n30, fix-n30fresh, fix-n20)
-actor_hidden = [256, 256, 256]
-critic_hidden = [512, 512, 512, 512]
+actor_hidden = [2048, 2048, 2048, 2048]   # 4 x 2048, as GT Sophy's actor and critics (user, 2026-12-07; [256] x 3 and
+critic_hidden = [2048, 2048, 2048, 2048]  # [512] x 4 before): ~13M weights per critic head, 5 heads
+layer_norm = true           # a LayerNorm in every hidden layer of both heads (BRO 2024: wide plain networks degrade, normalised
+                            # ones keep improving); the dead-unit revive then only counts (the units are tied together)
+grad_clip = 10.0            # the actor's and the critics' gradients clipped to this global norm (GT Sophy: its critics' at 10);
+                            # the logs' grad_norm shows the critics' before clipping
 shared_encoder = true       # one input encoder for all the critics (nets.share_encoder): ~10% faster gradient steps; the
                             # critics then differ only in their heads (user, 2026-11-24)
 init_alpha = 1.0
@@ -178,9 +182,9 @@ replay_b = 1_100_000        # stage B: per profile, 0.24 GB each: 4.4M for the f
 steps_b = 200_000
 
 [preset.cluster]            # openlab's A100 80 GB (user, 2026-12-02): races and batch 4x the laptop's together, so each
-                            # stored step is still sampled as often (stage A ~8 times, B-D [stage_b] reuse); replays
+                            # stored step is still sampled as often (stage A ~16 times at batch 4096, B-D [stage_b] reuse); replays
                             # kept to over an hour of racing per seat; ~21 GB of replay at most (JAX may use ~73 GB)
-batch = 2048                # every stage's gradient steps (the laptop's [tqc] 512)
+batch = 4096                # every stage's gradient steps (the laptop's [tqc] 512; 2048 until 2026-12-07)
 races = 256                 # stage A: one car per race, 1 gradient step per environment step (256 stored per step)
 replay = 64_000_000         # stage A: 250k steps x 256 cars, 7 h of racing per seat at 0.1 s a step, 13.8 GB
 tracks = 100                # training tracks in a set, two sets on the GPU (~24 MB a track: ~5 GB)
@@ -193,7 +197,7 @@ eval_laps = 50              # every eval race
 eval_seeds = 2              # stage A: each eval track twice (20 races side by side, about the time of 10 on the A100)
 steps_a = 4_000_000         # stage A, at most, environment steps (the job script's STEPS decides)
 races_b = 64                # stages B-D: races per batch (x 22 cars); Middle alone 16 learners a race: 1,024 stored
-                            # per step, 3 gradient steps per step at reuse 5.34 (as the laptop's 16 races at 512)
+                            # per step: at batch 4096 and reuse 5.34, 1 gradient step per step (each stored step ~4 times)
 replay_alone = 96_000_000   # stages B and C (Middle alone): 94k steps x 1,024 seats, 2.6 h of racing per seat, 20.7 GB
 replay_b = 32_000_000       # stage D: per personality (5 seats a race each): 100k steps, 2.8 h a seat, 6.9 GB each, 20.7 GB
 steps_b = 5_000_000

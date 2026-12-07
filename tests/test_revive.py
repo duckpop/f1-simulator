@@ -93,3 +93,13 @@ def test_dead_units_come_back_in_critics_sharing_an_encoder():
     new, _, rep = revive.revive(critics, SPEC, obs, act, seed=1)
     assert rep["revived"][1] >= 2 and nets.is_shared(new)
     assert np.array_equal(revive.output(new, SPEC, obs, act), before)
+
+
+def test_layer_norm_networks_are_counted_but_not_changed():
+    net = nets.actor_init(jax.random.PRNGKey(0), SPEC, 6, 2, (16, 16), layer_norm=True)
+    net = _kill(net, 0, [1, 2])
+    net["head"][0] = {**net["head"][0], "o": net["head"][0]["o"].at[jnp.array([1, 2])].set(-1e3)}  # LayerNorm's offset kills them
+    obs = np.asarray(jax.random.normal(jax.random.PRNGKey(1), (64, 6)))
+    new, _, report = revive.revive(net, SPEC, obs)
+    assert report["alive"][0] == 14 and report["revived"] == [0, 0]
+    assert new is net

@@ -60,6 +60,8 @@ def load(profile: str, preset: str = "laptop", configs=CONFIGS) -> Settings:
         critic_hidden=tuple(t["critic_hidden"]),
         init_alpha=t["init_alpha"],
         shared_encoder=bool(t.get("shared_encoder", False)),
+        layer_norm=bool(t.get("layer_norm", False)),
+        grad_clip=float(t.get("grad_clip", 0.0)),
     )
     ev = shared["env"]
     env = de.EnvConfig(

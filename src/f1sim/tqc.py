@@ -23,7 +23,7 @@ import optax
 from . import nets
 from .nets import EncoderSpec
 
-METRICS = ("critic_loss", "actor_loss", "alpha", "entropy", "q", "spread")
+METRICS = ("critic_loss", "actor_loss", "alpha", "entropy", "q", "spread", "grad_norm")  # grad_norm: the critics' gradient's global norm, before any clipping
 
 
 class TQCConfig(NamedTuple):
@@ -46,6 +46,8 @@ class TQCConfig(NamedTuple):
     shared_encoder: bool = False  # one encoder for all the critics (`nets.share_encoder`, since 2026-11-24): ~10% faster gradient steps, less independent critics
     disagree: float = 0.0  # the actor rates an action at the critics' mean less disagree x their spread (the std of the N critics' means): untried actions, where the critics' guesses differ, rate lower; 0: off
     init_alpha: float = 1.0
+    layer_norm: bool = False  # a LayerNorm in every hidden layer of the actor's and the critics' heads (nets.layer; since 2026-12-07)
+    grad_clip: float = 0.0  # the actor's and the critics' gradients clipped to this global norm before Adam (0: off; GT Sophy clipped its critics' at 10)
 
     @property
     def kept(self) -> int:
@@ -72,25 +74,30 @@ class Batch(NamedTuple):
     ok: object = True  # the batch holds real samples (replay.sample: some valid starting step was drawn)
 
 
-def _adam(cfg: TQCConfig | None):
-    return optax.adam(TQCConfig._field_defaults["lr"] if cfg is None else cfg.lr)
+def _adam(cfg: TQCConfig | None, clip: bool = False):
+    """Adam at cfg.lr; clip: the gradient first clipped to cfg.grad_clip's global norm (the actor and the critics)."""
+    adam = optax.adam(TQCConfig._field_defaults["lr"] if cfg is None else cfg.lr)
+    return optax.chain(optax.clip_by_global_norm(cfg.grad_clip), adam) if clip and cfg is not None and cfg.grad_clip else adam
 
 
 def init(key, cfg: TQCConfig) -> TQCState:
     k_actor, k_critic = jax.random.split(key)
-    actor = nets.actor_init(k_actor, cfg.encoder, cfg.obs_dim, cfg.act_dim, cfg.actor_hidden)
-    critic = nets.ensemble_init(k_critic, cfg.critics, cfg.encoder, cfg.obs_dim, cfg.act_dim, cfg.critic_hidden, cfg.quantiles, cfg.shared_encoder)
+    actor = nets.actor_init(k_actor, cfg.encoder, cfg.obs_dim, cfg.act_dim, cfg.actor_hidden, cfg.layer_norm)
+    critic = nets.ensemble_init(k_critic, cfg.critics, cfg.encoder, cfg.obs_dim, cfg.act_dim, cfg.critic_hidden, cfg.quantiles, cfg.shared_encoder, cfg.layer_norm)
     log_alpha = jnp.log(jnp.asarray(cfg.init_alpha, jnp.float32))
-    opt = _adam(cfg)
-    return TQCState(actor, critic, jax.tree.map(jnp.copy, critic), log_alpha, opt.init(actor), opt.init(critic), opt.init(log_alpha), jnp.zeros((), jnp.int32))
+    return TQCState(actor, critic, jax.tree.map(jnp.copy, critic), log_alpha, *_optimisers(cfg, actor, critic, log_alpha), jnp.zeros((), jnp.int32))
+
+
+def _optimisers(cfg: TQCConfig, actor, critic, log_alpha):
+    nets_opt = _adam(cfg, clip=True)
+    return nets_opt.init(actor), nets_opt.init(critic), _adam(cfg).init(log_alpha)
 
 
 def from_networks(cfg: TQCConfig, actor, critic, target=None, log_alpha=None) -> TQCState:
     """Start from trained networks (fine-tuning a profile from another's): fresh optimisers."""
     target = jax.tree.map(jnp.copy, critic if target is None else target)  # its own buffers (the train loop donates)
     log_alpha = jnp.log(jnp.asarray(cfg.init_alpha, jnp.float32)) if log_alpha is None else jnp.asarray(log_alpha, jnp.float32)
-    opt = _adam(cfg)
-    return TQCState(actor, critic, target, log_alpha, opt.init(actor), opt.init(critic), opt.init(log_alpha), jnp.zeros((), jnp.int32))
+    return TQCState(actor, critic, target, log_alpha, *_optimisers(cfg, actor, critic, log_alpha), jnp.zeros((), jnp.int32))
 
 
 def act(actor, cfg: TQCConfig, obs, key, mean: bool = False):
@@ -134,7 +141,7 @@ def update(s: TQCState, cfg: TQCConfig, batch: Batch, key, actor_on=True, target
     obs, next_obs = batch.obs.astype(jnp.float32), batch.next_obs.astype(jnp.float32)
     action = batch.action.astype(jnp.float32)
     alpha = jnp.exp(s.log_alpha)
-    opt = _adam(cfg)
+    opt, alpha_opt_fn = _adam(cfg, clip=True), _adam(cfg)
 
     # critics: the truncated, entropy-regularised target
     a_next, logp_next = nets.actor_sample(s.actor, enc, next_obs, k_next)
@@ -146,6 +153,7 @@ def update(s: TQCState, cfg: TQCConfig, batch: Batch, key, actor_on=True, target
         return quantile_huber(nets.ensemble(p, enc, obs, action), target, cfg.kappa)
 
     c_loss, grads = jax.value_and_grad(critic_loss)(s.critic)
+    grad_norm = optax.tree.norm(grads)
     step, critic_opt = opt.update(grads, s.critic_opt, s.critic)
     critic = optax.apply_updates(s.critic, step)
 
@@ -166,11 +174,11 @@ def update(s: TQCState, cfg: TQCConfig, batch: Batch, key, actor_on=True, target
     # temperature: towards the target entropy
     gap = jax.lax.stop_gradient(jnp.mean(logp) + (cfg.target_entropy if target_entropy is None else target_entropy))
     grad = -gap  # d/d(log alpha) of -log_alpha * gap
-    step, alpha_opt = opt.update(grad, s.alpha_opt, s.log_alpha)
+    step, alpha_opt = alpha_opt_fn.update(grad, s.alpha_opt, s.log_alpha)
     log_alpha = optax.apply_updates(s.log_alpha, share * step)
 
     keep = lambda new, old: jax.tree.map(lambda n, o: jnp.where(share > 0, n, o), new, old)
     actor, log_alpha = keep((actor, log_alpha), (s.actor, s.log_alpha))  # the optimisers' moments always move on
     target_net = jax.tree.map(lambda t, c: (1.0 - cfg.tau) * t + cfg.tau * c, s.target, critic)
-    metrics = {"critic_loss": c_loss, "actor_loss": a_loss, "alpha": alpha, "entropy": -jnp.mean(logp), "q": jnp.mean(q), "spread": jnp.mean(spread)}
+    metrics = {"critic_loss": c_loss, "actor_loss": a_loss, "alpha": alpha, "entropy": -jnp.mean(logp), "q": jnp.mean(q), "spread": jnp.mean(spread), "grad_norm": grad_norm}
     return TQCState(actor, critic, target_net, log_alpha, actor_opt, critic_opt, alpha_opt, s.updates + 1), metrics
