@@ -8,7 +8,7 @@ from f1sim.drivers.config import CONFIGS, PROFILES, load
 def test_every_profile_loads(preset):
     for p in PROFILES:
         s = load(p, preset)
-        assert s.tqc.obs_dim == 188 and s.tqc.act_dim == 5 and s.tqc.critics * s.tqc.quantiles == 125
+        assert s.tqc.obs_dim == 188 and s.tqc.act_dim == 5 and s.tqc.critics * s.tqc.quantiles == 100
 
 
 def test_profiles_match_the_spec():

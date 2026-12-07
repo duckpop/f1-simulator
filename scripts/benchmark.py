@@ -22,6 +22,7 @@ import datetime as dt
 import json
 import os
 import re
+import atexit
 import shutil
 import socket
 import subprocess
@@ -198,7 +199,10 @@ def main():
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     jpath, tpath = out / f"benchmark-{host}-{stamp}.json", out / f"benchmark-{host}-{stamp}.txt"
-    scratch = Path(tempfile.mkdtemp(prefix="f1bench-"))
+    # the trainers' checkpoints and logs: beside the results (not /tmp, often a small RAM disk: the 4 x 1024 networks'
+    # checkpoints filled the laptop's 7 GB, 2026-12-07), and removed however the checker ends
+    scratch = Path(tempfile.mkdtemp(prefix="f1bench-", dir=out))
+    atexit.register(shutil.rmtree, scratch, True)
     t0 = time.time()
     res = {"host": host, "when": stamp, "gpu": gpu_info(), "f1sim_git": git(ROOT, "rev-parse", "HEAD"), "preset": a.preset, "tracks": a.tracks, "stages": {}, "eval": {}, "estimate": {}, "logs": {}}
     pre = tomllib.loads((ROOT / "configs" / "drivers.toml").read_text())["preset"][a.preset]
