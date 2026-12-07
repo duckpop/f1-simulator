@@ -12,7 +12,7 @@
 # Input variables (with sbatch --export=ALL,NAME=value,...):
 #   CONTINUE=1   carry the stage on from its own latest.npz, at its step count (after a time limit or a stop)
 #   FROM=<path>  start the stage from this checkpoint (stage D: every personality from it); its steps count from 0
-#   STEPS=<n>    the stage's environment steps in all, continuations included (A: 1.5M, B-D: 5M by default)
+#   STEPS=<n>    the stage's environment steps in all, continuations included (A: 2.5M, B-D: 5M by default)
 #   PRESET=cluster  the config preset (cluster: the A100's, drivers.toml [preset.cluster]; laptop: the laptop's)
 # With neither CONTINUE nor FROM a stage starts fresh: A from scratch, B-D from Middle's best of the stage before.
 # A stage that already has checkpoints is not started fresh over them: give CONTINUE=1, or move them away first.
@@ -39,7 +39,7 @@ mkdir -p runs
 PRESET=${PRESET:-cluster}
 CONTINUE=${CONTINUE:-0}
 FROM=${FROM:-}
-if [ "$STAGE" = a ]; then STEPS=${STEPS:-1500000}; else STEPS=${STEPS:-5000000}; fi
+if [ "$STAGE" = a ]; then STEPS=${STEPS:-2500000}; else STEPS=${STEPS:-5000000}; fi
 case "$STAGE" in a|b|c) WHO=middle ;; d) WHO=smooth ;; esac  # the profile whose latest.npz tells where the stage is
 LATEST=runs/$WHO/stage-$STAGE/latest.npz
 

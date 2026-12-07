@@ -10,8 +10,8 @@ lr = 3e-4                   # actor, critics and alpha
 batch = 512                 # 256 until 2026-11-11 (stage B: one gradient step per environment step, reuse ~5.3)
 tau = 0.005
 n_step = 5                  # decisions (0.1 s each since 2026-12-06; 10 at 20 Hz before): 0.5 s of real rewards before the critics fill in the rest with their own guess (5 until 2026-11-23; 30 and 20 collapsed: fix-n30, fix-n30fresh, fix-n20)
-actor_hidden = [2048, 2048, 2048, 2048]   # 4 x 2048, as GT Sophy's actor and critics (user, 2026-12-07; [256] x 3 and
-critic_hidden = [2048, 2048, 2048, 2048]  # [512] x 4 before): ~13M weights per critic head, 5 heads
+actor_hidden = [1024, 1024, 1024, 1024]   # 4 x 1024 (user, 2026-12-07; [256] x 3 and [512] x 4 before; 4 x 2048, GT
+critic_hidden = [1024, 1024, 1024, 1024]  # Sophy's, cost 3x as much): 24M weights in all, a gradient step ~2.4x the old
 layer_norm = true           # a LayerNorm in every hidden layer of both heads (BRO 2024: wide plain networks degrade, normalised
                             # ones keep improving); the dead-unit revive then only counts (the units are tied together)
 grad_clip = 10.0            # the actor's and the critics' gradients clipped to this global norm (GT Sophy: its critics' at 10);
@@ -196,8 +196,8 @@ eval_every = 100_000        # stage A (50k until 2026-12-07)
 eval_every_b = 100_000      # stages B-D when [stage_b] has no eval_every (it has: 100k)
 eval_laps = 50              # every eval race
 eval_seeds = 2              # stage A: each eval track twice (20 races side by side, about the time of 10 on the A100)
-steps_a = 1_500_000         # stage A, at most, decisions (the job script's STEPS decides): ~43,000 car-hours, one
-                            # 24 h job at ~17+ decisions/s (4M at 256 races until 2026-12-07)
+steps_a = 2_500_000         # stage A, at most, decisions (the job script's STEPS decides): ~71,000 car-hours, one
+                            # 24 h job at ~30+ decisions/s (4M at 256 races until 2026-12-07)
 races_b = 64                # stages B-D: races per batch (x 22 cars); Middle alone 16 learners a race: 1,024 stored
                             # per step: at batch 4096 and reuse 5.34, 1 gradient step per step (each stored step ~4 times)
 replay_alone = 96_000_000   # stages B and C (Middle alone): 94k steps x 1,024 seats, 2.6 h of racing per seat, 20.7 GB
