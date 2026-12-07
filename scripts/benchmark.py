@@ -333,7 +333,7 @@ print(json.dumps(out))
     save()
 
     # the estimate: hours per stage and 24-hour jobs
-    say(f"\nestimate (A {a.steps_a:,} steps, evals every {pre.get("eval_every", 50_000) // 1000}k; B, C, D {a.steps_bcd:,} steps each, evals every 100k)")
+    say(f"\nestimate (A {a.steps_a:,} steps, evals every {pre.get('eval_every', 50_000) // 1000}k; B, C, D {a.steps_bcd:,} steps each, evals every 100k)")
     for stage, steps, every, ev in (("a", a.steps_a, pre.get("eval_every", 50_000), res["eval"].get("alone_min_est")), ("b", a.steps_bcd, 100_000, res["eval"].get("weekend_min_est")),
                                     ("c", a.steps_bcd, 100_000, res["eval"].get("weekend_min_est")), ("d", a.steps_bcd, 100_000, res["eval"].get("weekend_min_est"))):
         if stage not in res["stages"]:
