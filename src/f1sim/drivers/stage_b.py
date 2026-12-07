@@ -272,6 +272,11 @@ def updates_for(sb: dict, default: int, stored_per_step: int, batch: int) -> int
     return max(1, round(float(reuse) * stored_per_step / batch)) if reuse else int(default)
 
 
+def longer_horizon(gamma: float, add_s: float, step_s: float) -> float:
+    """gamma whose horizon (1 / (1 - gamma) steps of step_s) is add_s seconds longer."""
+    return gamma if not add_s else 1.0 - 1.0 / (1.0 / (1.0 - gamma) + add_s / step_s)
+
+
 def learn_every(sb: dict, stored_per_step: int, batch: int) -> int:
     """Environment steps per round of gradient steps: 1, or more when a `reuse` asks for under one gradient step per
     environment step (each stored step sampled `reuse` times: one gradient step every batch / (reuse x stored))."""
@@ -400,7 +405,8 @@ def main(argv=None):
     # quantile Huber cut-off kappa, the disagreement penalty
     tuned = {k: float(sb[k]) for k in ("lr", "actor_lr", "kappa", "disagree") if sb.get(k) is not None}
     entropy_ramp = int(sb.get("entropy_ramp", 0))
-    cfgs = [s.tqc._replace(target_entropy=s.tqc.target_entropy + sb.get("entropy_shift", 0.0), **tuned) for s in settings]  # less noise
+    add_s = float(sb.get("horizon_add_s", 0.0))  # each profile looks this much further ahead than in stage A
+    cfgs = [s.tqc._replace(target_entropy=s.tqc.target_entropy + sb.get("entropy_shift", 0.0), gamma=longer_horizon(s.tqc.gamma, add_s, de.decision_s(s.env)), **tuned) for s in settings]  # less noise
     per = a.per_profile or sb["per_profile"] * len(PROFILES) // len(names)
     seats = seat_layout(CARS, per, len(names))
     # a race restarts once its learners are all out (frozen cars alone don't keep it going)
@@ -430,7 +436,7 @@ def main(argv=None):
         slots = R * len(stored[i])
         rows = rp.rows_for(p["replay_b"], slots)
         replays.append(rp.new(rows, slots, de.OBS, de.ACTIONS, de.storage_codec()))
-        print(f"{s.profile:>10}: from {init} ({info.get('profile')} stage {info.get('stage', '?')}, {info.get('env_steps', 0):,} steps)  d={s.tqc.drop} H0={cfgs[i].target_entropy} gamma={s.tqc.gamma} lr={cfgs[i].lr:g} kappa={cfgs[i].kappa:g}")
+        print(f"{s.profile:>10}: from {init} ({info.get('profile')} stage {info.get('stage', '?')}, {info.get('env_steps', 0):,} steps)  d={s.tqc.drop} H0={cfgs[i].target_entropy} gamma={cfgs[i].gamma:.4f} ({de.decision_s(s.env) / (1.0 - cfgs[i].gamma):.1f} s) lr={cfgs[i].lr:g} kappa={cfgs[i].kappa:g}")
         gb = rows * slots * rp.bytes_per_step(de.OBS, de.ACTIONS, de.storage_codec()) / 1e9
         print(f"{'':>10}  replay: {len(stored[i])} of {int((seats == i).sum())} seats per race stored, {rows * slots:,} steps in {rows:,} rows ({rows * de.decision_s(env_cfg) / 60:.0f} min of racing, {gb:.2f} GB packed)")
     K = sb["snapshots"]

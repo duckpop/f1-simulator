@@ -229,3 +229,11 @@ def test_frozen_cars_take_their_own_snapshots_action():
         got = np.asarray(stage_b.pool_actions(pool_k, pool_of, obs, enc))
         want = np.stack([np.stack([np.asarray(nets.actor_mean(actors[int(pool_of[r, f])], enc, obs[r, f][None]))[0] for f in range(frozen)]) for r in range(races)])
         np.testing.assert_allclose(got, want, atol=1e-5)
+
+
+def test_a_longer_horizon_adds_seconds():
+    from f1sim.drivers.stage_b import longer_horizon
+    assert longer_horizon(0.988, 0.0, 0.1) == 0.988
+    g = longer_horizon(0.988, 5.0, 0.1)
+    assert abs(0.1 / (1 - g) - (0.1 / (1 - 0.988) + 5.0)) < 1e-9 and abs(g - 0.9925) < 1e-4
+    assert abs(longer_horizon(0.980, 5.0, 0.1) - 0.990) < 1e-9

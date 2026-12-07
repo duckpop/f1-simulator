@@ -110,6 +110,9 @@ time = 0.0                  # no time charge in stage A (test, 2026-11-24): with
                             # crashed about once a lap from 400k on (archive/stage-a-time07-20261124)
 
 [stage_b]                   # B: Middle in a field with every rule (f1sim-train-b --stage b); C and D build on it
+horizon_add_s = 5.0         # every profile looks 5 s further ahead than in stage A (user, 2026-12-07: overtaking and
+                            # planning): Middle and Smooth 8.3 -> 13.3 s (gamma 0.9925), Defensive 6.3 -> 11.3 s (0.9911),
+                            # Aggressive 5 -> 10 s (0.990); the warm start's critic-only steps let the critics rescale first
 per_profile = 4             # learning cars per profile x 4 profiles' worth: Middle alone takes all 16 of 22, D's three 5 each
 snapshots = 8               # frozen snapshot pool: starts with the starting drivers (or --pool-seed's checkpoints); each
                             # snapshot drives an equal share of the frozen cars
