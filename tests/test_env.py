@@ -12,7 +12,7 @@ from f1sim.drivers import env as de
 
 @pytest.fixture(scope="module")
 def started(bank):
-    cfg = de.EnvConfig(races=3, cars=1)
+    cfg = de.EnvConfig(races=3, cars=1, decide_every=1)  # one physics step per step: the counts below are 20 Hz
     st, obs = jax.jit(partial(de.reset, cfg=cfg))(bank, jax.random.PRNGKey(0))
     return cfg, st, obs
 
@@ -162,7 +162,7 @@ def test_field_sizes(bank):
     racing = status == RACING
     assert ((status == RACING) | (status == OUT)).all()
     assert set(racing.sum(axis=1)) <= {6, 12, 18, 22}
-    st2, (_, valid, *_rest) = run(bank, cfg, st, jnp.zeros((200, 64, 22, 5)))
+    st2, (_, valid, *_rest) = run(bank, cfg, st, jnp.zeros((100, 64, 22, 5)))  # 10 s: no race restarted yet
     assert not np.asarray(valid)[:, ~racing].any()
     # the cars taking part fill the front grid slots: the field reaches back only as far as its size
     grid = np.asarray(bank.grid)[np.asarray(st.race.tid)]  # (R, 22, 3)
@@ -268,3 +268,32 @@ def test_the_random_principal_gives_the_learners_orders(bank):
         seen |= {("pace", int(x)) for x in np.unique(np.asarray(o.pace[:, :3]))} | {("team", int(x)) for x in np.unique(np.asarray(o.team[:, :3]))} | {("ers", int(x)) for x in np.unique(np.asarray(o.ers[:, :3]))}
         assert np.all(np.asarray(o.pace[:, 3:]) == od.NORMAL) and np.all(np.asarray(o.team[:, 3:]) == od.NO_ORDER)  # the frozen cars get none
     assert {("pace", od.PUSH), ("pace", od.SAVE), ("ers", od.ERS_SAVE)} <= seen and len({x for h, x in seen if h == "team"}) >= 2
+
+
+def test_a_decision_holds_the_inputs_for_two_physics_steps(bank, started):
+    cfg, st, _ = started
+    cfg = cfg._replace(decide_every=2)
+    assert de.EnvConfig().decide_every == 2 and de.decision_s(cfg) == pytest.approx(0.1)
+    a = jnp.zeros((3, 1, de.ACTIONS)).at[..., 1].set(1.0)  # full throttle
+    key = jax.random.PRNGKey(3)
+    s2, _, out, info = jax.jit(partial(de.step, cfg=cfg))(bank, st, a, key)
+    k0, k1 = jax.random.split(key, 2)
+    one = jax.jit(partial(de.physics_step, cfg=cfg))
+    s1, _, o0, i0 = one(bank, st, a, k0)
+    s1, _, o1, i1 = one(bank, s1, a, k1)
+    assert (np.asarray(s2.tick) == np.asarray(st.tick) + 2).all()
+    np.testing.assert_allclose(np.asarray(s2.race.clock), np.asarray(s1.race.clock))
+    np.testing.assert_allclose(np.asarray(out.amounts), np.asarray(o0.amounts + o1.amounts), rtol=1e-5, atol=1e-5)
+    np.testing.assert_array_equal(np.asarray(out.valid), np.asarray(o0.valid))
+    np.testing.assert_array_equal(np.asarray(out.steps), np.asarray(o0.steps + o1.steps))
+    assert float(info["valid"]) == float(i0["valid"] + i1["valid"])
+
+
+def test_a_race_ending_mid_decision_restarts_after_it(bank):
+    cfg = de.EnvConfig(races=2, cars=1, time_factor=0.0)  # every race cut at once (a minute in)
+    st, _ = jax.jit(partial(de.reset, cfg=cfg))(bank, jax.random.PRNGKey(1))
+    st = st._replace(limit=st.race.clock + 0.05)  # over after the first physics step of the decision
+    st, _, out, info = jax.jit(partial(de.step, cfg=cfg))(bank, st, jnp.zeros((2, 1, de.ACTIONS)), jax.random.PRNGKey(2))
+    assert float(info["races"]) == 2.0  # each counted once
+    assert (np.asarray(st.tick) == 0).all()  # restarted after the decision's last physics step
+    assert (np.asarray(out.end)[np.asarray(out.valid)] == de.CUT).all()

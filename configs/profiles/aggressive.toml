@@ -1,7 +1,7 @@
 description = "Overtaking: late braking, high lateral g, takes the gaps it's offered, willing to use high-risk lines."
 drop = 1                    # 5 of 125: the most optimistic critic
 target_entropy = -1.5
-gamma = 0.990               # ~100 steps, 5 s (was 0.985)
+gamma = 0.980               # per 0.1 s decision: ~50 decisions, 5 s (0.990 per 0.05 s step until 2026-12-06; was 0.985)
 
 [weights]
 overtake = 2.0

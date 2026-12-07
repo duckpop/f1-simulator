@@ -105,7 +105,9 @@ SLIPPING = 0.01  # wheelspin / lock-up beyond this (how far past the grip) count
 LIDAR_BEAMS = observe.DRIVER_LAYOUT["lidar_edge"]
 LIDAR_CHANNELS = 2  # the lidar's readings per beam, first in the inputs channel by channel: edge, barrier
 GRID_SLOTS = 22
-PRINCIPAL_EVERY = 20  # steps: the principal decides once a second
+PRINCIPAL_EVERY = 20  # physics steps: the principal decides once a second
+DECIDE_EVERY = 2  # physics steps (20 Hz) per driver decision: the drivers decide at 10 Hz and hold their inputs in
+# between (user, 2026-12-06: adjacent 0.05 s steps were near copies, half the gradient steps for the same racing)
 
 
 class EnvConfig(NamedTuple):
@@ -145,6 +147,7 @@ class EnvConfig(NamedTuple):
     order_every: tuple = (30.0, 90.0)  # s between one head's orders (pace, team, ERS), drawn per order
     order_rest: float = 0.5  # the share of those draws that are "no order" (pace normal, no team order, ERS deploy)
     march_steps: int = MARCH_STEPS  # the lidar's sphere-tracing steps per beam (f1env: 128). 64: the simulation ~35% faster, 0.07% of beams read wrong (2026-11-24)
+    decide_every: int = DECIDE_EVERY  # physics steps per `step` (one decision); 1: the drivers decide at 20 Hz (until 2026-12-06)
     crash_left_km: float = 0.0  # a crash or black flag costs this much more of its cost per km of the race it ends early (`rewards.race_left`)
 
 
@@ -208,6 +211,7 @@ class Out(NamedTuple):
     # track this step (a pass)
     attacking: jax.Array = False  # (R, C)
     gained: jax.Array = 0  # (R, C)
+    steps: jax.Array = 0  # (R, C) physics steps the car was driven in (x STEP_S: its seconds); `slipping` counts them too
 
 
 CLEAN_GAP_S = 1.0  # a car this close ahead (s at the car's speed) is traffic: its pace isn't the driver's own
@@ -529,8 +533,46 @@ def random_orders(race: RaceState, due, key, cfg: EnvConfig):
     return race, due
 
 
+def decision_s(cfg: EnvConfig) -> float:
+    """Seconds of racing per `step` (one decision)."""
+    return STEP_S * cfg.decide_every
+
+
+_OR = ("lap_done", "attack", "crashed", "hit", "attacking")  # Out flags: any physics step; valid and end below; the rest add up
+
+
 def step(bank, s: EnvState, action, key, cfg: EnvConfig, events: bool = False):
-    """One 20 Hz step. events=True also returns f1env's RaceEvents (the viewer records from them)."""
+    """One decision: `action` held for cfg.decide_every physics steps (20 Hz each), their rewards and counts added up.
+    A car is valid for the decision if it was driven at its start; its end is the first non-continue end. Finished
+    races restart only after the last physics step, so no step runs a new race on the old race's inputs.
+    events=True (one physics step only) also returns f1env's RaceEvents: the viewer steps `physics_step` itself."""
+    n = cfg.decide_every
+    if n == 1 or events:
+        assert n == 1 or not events, "events come per physics step: step with physics_step"
+        return physics_step(bank, s, action, key, cfg, events)
+
+    def merge(acc, o):
+        return Out(**{f: (a if f == "valid" else jnp.where(a != CONTINUE, a, jnp.where(acc.valid, b, a)).astype(a.dtype) if f == "end" else (a | b) if f in _OR else a + b)
+                      for f, a, b in zip(Out._fields, acc, o)})
+
+    def sub(c, x):  # one physics step in a scan: compiled once, whatever n
+        s, _, acc, info = c
+        i, k = x
+        s, obs, o, inf = physics_step(bank, s, action, k, cfg, restart=i == n - 1, observe=i == n - 1)
+        first = i == 0
+        out = jax.tree.map(lambda new, old: jnp.where(first, new, old), o, merge(acc, o))
+        return (s, obs, out, jax.tree.map(lambda a, b: jnp.where(first, b, a + b), info, inf)), None
+
+    shapes = jax.eval_shape(lambda: physics_step(bank, s, action, key, cfg))
+    zeros = jax.tree.map(lambda x: jnp.zeros(x.shape, x.dtype), shapes[1:])
+    (s, obs, out, info), _ = jax.lax.scan(sub, (s, *zeros), (jnp.arange(n), jax.random.split(key, n)))
+    return s, obs, out, info
+
+
+def physics_step(bank, s: EnvState, action, key, cfg: EnvConfig, events: bool = False, restart=True, observe=True):
+    """One 20 Hz physics step. events=True also returns f1env's RaceEvents (the viewer records from them).
+    restart=False: races that end stay ended until a later physics step restarts them (`step`'s held decisions).
+    observe=False (may be traced): no lidar or inputs, zeros instead (the held decision's earlier physics steps)."""
     k_worn, k_reset, k_noise = jax.random.split(key, 3)
     acts = to_race_actions(action)
     race = s.race
@@ -576,9 +618,15 @@ def step(bank, s: EnvState, action, key, cfg: EnvConfig, events: bool = False):
     nxt = EnvState(new, acts, gap, flags, worn_at, s.limit, s.tick + 1, mem, s.plan, s.pick, order_due)
 
     if cfg.auto_reset:
-        nxt = jax.lax.cond(jnp.any(over), lambda: _restart(bank, nxt, over, k_reset, cfg), lambda: nxt)
-    readings = _lidar(bank, nxt.race, cfg)
-    obs = _inputs(bank, nxt.race, readings, nxt.last, nxt.flags, cfg, k_noise)
+        nxt = jax.lax.cond(jnp.any(over) & restart, lambda: _restart(bank, nxt, over, k_reset, cfg), lambda: nxt)
+    def sense():
+        return _inputs(bank, nxt.race, _lidar(bank, nxt.race, cfg), nxt.last, nxt.flags, cfg, k_noise)
+
+    if observe is True:
+        obs = sense()
+    else:
+        blank = jax.eval_shape(sense)
+        obs = jax.lax.cond(observe, sense, lambda: jnp.zeros(blank.shape, blank.dtype))
 
     ref = bank.lap_time[s.race.tid][:, None]
     info = {
@@ -602,11 +650,11 @@ def step(bank, s: EnvState, action, key, cfg: EnvConfig, events: bool = False):
     slipping = (dyn.wheelspin > SLIPPING) | (dyn.lockup_front > SLIPPING) | (dyn.lockup_rear > SLIPPING)
     kinds = warning_kinds(jnp.where(valid, ev.warned, 0))
     out = Out(
-        amounts, valid, end, valid & ev.lap_done, valid & ev.records.under_attack, jnp.where(valid, ev.records.lost, 0), valid & slipping,
+        amounts, valid, end, valid & ev.lap_done, valid & ev.records.under_attack, jnp.where(valid, ev.records.lost, 0), (valid & slipping).astype(jnp.int32),
         jnp.where(valid & ~ev.off_track, ev.progress, 0.0), jnp.where(valid, ev.tyre_wear * 100.0, 0.0), valid & ev.crashed,
         valid & ev.crashed & ev.crash_car & (ev.crash_blame < 0.5), kinds, kinds * (valid & ev.black_flag)[..., None],
         *clean_running(ev, valid, pace, launching, new.flags.blue),
-        jnp.where(valid, ev.records.gained, 0),
+        jnp.where(valid, ev.records.gained, 0), valid.astype(jnp.int32),
     )
     return (nxt, obs, out, info, ev) if events else (nxt, obs, out, info)
 

@@ -1,7 +1,7 @@
 description = "Keeping position: inside line first, blocks space, tighter lines when a rival is within DRS distance (1 s)."
 drop = 2                    # 10 of 125
 target_entropy = -2.0
-gamma = 0.992               # ~125 steps, 6.3 s (was 0.990)
+gamma = 0.984               # per 0.1 s decision: ~63 decisions, 6.3 s (0.992 per 0.05 s step until 2026-12-06; was 0.990)
 
 [weights]
 overtake = 0.5

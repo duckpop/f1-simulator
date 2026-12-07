@@ -1,7 +1,7 @@
 description = "Tyre saving: little wheelspin, smooth trail-braking, low tyre slip, steady long-run pace."
 drop = 3                    # 15 of 125 (d = 4 to compare)
 target_entropy = -2.5
-gamma = 0.994               # ~167 steps, 8.3 s, as Middle (since 2026-11-14; was 0.996, ~250 steps: in the mixed run m2 its
+gamma = 0.988               # per 0.1 s decision: ~83 decisions, 8.3 s, as Middle (0.994 per 0.05 s step until 2026-12-06) (since 2026-11-14; was 0.996, ~250 steps: in the mixed run m2 its
                             # q fell to -33 at 150k, below standing still for good (-0.1 a step, -25), and it stopped on track)
 
 [weights]

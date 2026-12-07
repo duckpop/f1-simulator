@@ -110,7 +110,7 @@ def _runner(ecfg: de.EnvConfig, cfg: tqc.TQCConfig, steps: int, seats: tuple, sa
                 actions = actions.at[:, sl].set(a.reshape(ecfg.races, len(sl), de.ACTIONS))
             state, obs, out, _ = de.step(bank, state, actions, k, ecfg)
             t = Tally(
-                t.amounts + out.amounts, t.laps + out.lap_done, t.valid + out.valid, t.slipping + out.slipping, track_attacks(t.attacks, out.attack, out.lost, out.crashed | (out.black_by.sum(-1) > 0)),
+                t.amounts + out.amounts, t.laps + out.lap_done, t.valid + out.steps, t.slipping + out.slipping, track_attacks(t.attacks, out.attack, out.lost, out.crashed | (out.black_by.sum(-1) > 0)),
                 t.metres + out.metres, t.wear + out.wear, t.crashes + out.crashed, t.warnings + out.warnings, t.black_by + out.black_by,
                 t.clean_s + out.clean_s, t.clean_sim_s + out.clean_sim_s, track_attacks(t.attacking, out.attacking, out.gained),
             )

@@ -66,15 +66,17 @@ def _run(bank, actors, st, obs, keys, cfg, ecfg, keep, seats):
     groups = [(actor, np.flatnonzero(np.asarray(seats) == p)) for p, actor in enumerate(actors)]
 
     def body(c, k):
-        st, obs = c
+        st, obs, held = c
         a = jnp.zeros((1, ecfg.cars, de.ACTIONS))
         for actor, idx in groups:
             if len(idx):
                 a = a.at[:, idx].set(tqc.act(actor, cfg, obs[:, idx].reshape(-1, de.OBS), k, mean=True).reshape(1, len(idx), de.ACTIONS))
-        st, obs, _, _, ev = de.step(bank, st, a, k, ecfg, events=True)
-        return (st, obs), ((st.race, ev) if keep else None)
+        a = jnp.where(st.tick[0] % ecfg.decide_every == 0, a, held)  # the drivers decide every decide_every physics steps, as in training
+        st, obs, _, _, ev = de.physics_step(bank, st, a, k, ecfg, events=True)
+        return (st, obs, a), ((st.race, ev) if keep else None)
 
-    return jax.lax.scan(body, (st, obs), keys)
+    (st, obs, _), rec = jax.lax.scan(body, (st, obs, jnp.zeros((1, ecfg.cars, de.ACTIONS))), keys)
+    return (st, obs), rec
 
 
 class Race:

@@ -14,6 +14,7 @@ latest.npz and best.npz, which stage B starts from. A run from scratch learns at
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import time
@@ -83,6 +84,7 @@ def main(argv=None):
     ap.add_argument("--rotate-every", type=int, help="override rotate_every (environment steps; 0: keep one set of tracks)")
     ap.add_argument("--tracks-per-set", type=int, help="override tracks (two sets are on the GPU when rotating)")
     ap.add_argument("--replay", type=int, help="override replay (transitions)")
+    ap.add_argument("--n-step", type=int, help="override [tqc] n_step (decisions of real rewards in the critics' targets)")
     ap.add_argument("--critic-steps", type=int, help="override [warm_start] critic_steps (with --init; gradient steps; 0: the actor ramps up at once)")
     ap.add_argument("--out", default="runs")
     ap.add_argument("--seed", type=int, default=0)
@@ -91,6 +93,8 @@ def main(argv=None):
         ap.error("give a track pool (--tracks) or --generate N")
 
     s = load("middle", a.preset)
+    if a.n_step:
+        s = dataclasses.replace(s, tqc=s.tqc._replace(n_step=a.n_step))
     p = s.preset
     p.update({k: v for k, v in (("tracks", a.tracks_per_set), ("replay", a.replay)) if v})
     out = Path(a.out) / s.profile / "stage-a"
@@ -128,8 +132,8 @@ def main(argv=None):
     if own:
         print("stage A rewards: " + ", ".join(f"{t} {v:g}" for t, v in own.items()) + " (the other stages: the [rewards] values)")
     w = jnp.asarray(weights)
-    meta = {"reward_scale": s.reward_scale, **checkpoint.provenance(), "profile": s.profile, "preset": a.preset, "stage": "A", "eval_kind": "alone", "eval_laps": p["eval_laps"], "eval_version": evaluate.EVAL_VERSION, "init": a.init, "stage_a_rewards": own}
-    print(f"{s.profile}: d={s.tqc.drop} ({s.tqc.drop * s.tqc.critics} of {s.tqc.critics * s.tqc.quantiles} atoms dropped)  H0={s.tqc.target_entropy}  gamma={s.tqc.gamma}  {p['races']} races x 1 car  replay {p['replay']:,}")
+    meta = {"reward_scale": s.reward_scale, **checkpoint.provenance(), "profile": s.profile, "preset": a.preset, "stage": "A", "eval_kind": "alone", "eval_laps": p["eval_laps"], "eval_version": evaluate.EVAL_VERSION, "n_step": s.tqc.n_step, "decide_every": s.env.decide_every, "init": a.init, "stage_a_rewards": own}
+    print(f"{s.profile}: d={s.tqc.drop} ({s.tqc.drop * s.tqc.critics} of {s.tqc.critics * s.tqc.quantiles} atoms dropped)  H0={s.tqc.target_entropy}  gamma={s.tqc.gamma}  n_step={s.tqc.n_step} ({s.tqc.n_step * de.decision_s(s.env):g} s)  {p['races']} races x 1 car  replay {p['replay']:,}")
 
     eval_bank = make_bank(eval_tracks(a.tracks, "normal", a.eval_tracks))
     # an earlier run's best (same eval) stays the bar, so a new run's first eval can't overwrite a better checkpoint

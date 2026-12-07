@@ -71,14 +71,14 @@ def test_league_chunk(bank):
     st, obs = jax.jit(partial(de.reset, cfg=env_cfg))(bank, jax.random.PRNGKey(0))
     league = stage_b.League(st, obs, tuple(agents), tuple(replays), pool, jnp.zeros((1, 6), jnp.int32), jax.random.PRNGKey(1), jnp.zeros((), jnp.int32))
     weights = np.stack([rewards.weights() for _ in cfgs])
-    # 200 steps: the cars are held at the lights for the first 5-8 s, and nothing is learned from a batch with no
+    # 200 steps (20 s): the cars are held at the lights for the first 5-8 s, and nothing is learned from a batch with no
     # step the driver controlled
     chunk = stage_b.make_chunk(cfgs, env_cfg, seats, weights, steps=200, updates=1, plan=loop.Schedule(10, 10, 10), stride=2)  # a gradient step every 2 env steps
     before = [jax.tree.map(jnp.copy, a.actor) for a in agents]  # the chunk donates the agents
     league, (stats, metrics) = chunk(league, bank)
     assert int(league.steps) == 200 and all(int(r.size) == 64 for r in league.replays)
     assert stats["amounts"].shape == (200, 5, len(rewards.TERMS)) and metrics["q"].shape == (200, 4)
-    assert float(np.abs(np.asarray(metrics["q"][:100])).max()) == 0.0  # before the lights: no valid batch, no update
+    assert float(np.abs(np.asarray(metrics["q"][:40])).max()) == 0.0  # 4 s (0.1 s decisions), before the lights: no valid batch, no update
     learning = np.asarray(metrics["learning"])
     assert learning[11::2].max() == 0.0 and learning[10::2].min() == 1.0  # every 2nd step learns (stride 2)
     moved = lambda x, y: any(float(jnp.max(jnp.abs(a - b))) > 0 for a, b in zip(jax.tree.leaves(x), jax.tree.leaves(y)))

@@ -1,5 +1,7 @@
-# Phase 2: the drivers. Settings every profile shares; each profile's own are in profiles/<name>.toml, and the
-# machine's (batch of races, replay size, how often to eval) in [preset.<name>].
+# Phase 2: the drivers. A step is one decision: 0.1 s, two 20 Hz physics steps with the inputs held (env.DECIDE_EVERY,
+# since 2026-12-06; 0.05 s before), so every step count below is in decisions. Settings every profile shares; each
+# profile's own are in profiles/<name>.toml, and the machine's (batch of races, replay size, how often to eval) in
+# [preset.<name>].
 
 [tqc]                       # the brain (f1sim.tqc.TQCConfig); d, H0 and gamma are per profile
 critics = 5                 # N
@@ -7,7 +9,7 @@ quantiles = 25              # M: 125 atoms
 lr = 3e-4                   # actor, critics and alpha
 batch = 512                 # 256 until 2026-11-11 (stage B: one gradient step per environment step, reuse ~5.3)
 tau = 0.005
-n_step = 10                 # 0.5 s of real rewards before the critics fill in the rest with their own guess (5 until 2026-11-23; 30 and 20 collapsed: fix-n30, fix-n30fresh, fix-n20)
+n_step = 5                  # decisions (0.1 s each since 2026-12-06; 10 at 20 Hz before): 0.5 s of real rewards before the critics fill in the rest with their own guess (5 until 2026-11-23; 30 and 20 collapsed: fix-n30, fix-n30fresh, fix-n20)
 actor_hidden = [256, 256, 256]
 critic_hidden = [512, 512, 512, 512]
 shared_encoder = true       # one input encoder for all the critics (nets.share_encoder): ~10% faster gradient steps; the
@@ -21,7 +23,7 @@ bf16 = true                        # the dense layers' products in bfloat16, wei
                                    # gradient steps, ~3 significant digits (user: approximate numbers are fine, 2026-11-24)
 
 [rewards]                   # base values per unit (f1sim.drivers.rewards); profiles multiply the style terms
-scale = 0.1                 # the weighted sum x this: the critics see a crash as -250, a step at reference pace +0.1
+scale = 0.1                 # the weighted sum x this: the critics see a crash as -250, a 0.1 s decision at reference pace +0.2
 progress = 1.0              # per step's worth of reference pace (the lap simulation's speed there, or the limit)
 crash = -2500.0             # the full cost for every car in a contact crash, the one hit too (since 2026-11-05; was
                             # -100 by blame: the drivers took ~6 points more crash risk per lap for +1% of pace)
@@ -180,7 +182,7 @@ steps_b = 200_000
                             # kept to over an hour of racing per seat; ~21 GB of replay at most (JAX may use ~73 GB)
 batch = 2048                # every stage's gradient steps (the laptop's [tqc] 512)
 races = 256                 # stage A: one car per race, 1 gradient step per environment step (256 stored per step)
-replay = 64_000_000         # stage A: 250k steps x 256 cars, 3.5 h of racing per seat, 13.8 GB
+replay = 64_000_000         # stage A: 250k steps x 256 cars, 7 h of racing per seat at 0.1 s a step, 13.8 GB
 tracks = 100                # training tracks in a set, two sets on the GPU (~24 MB a track: ~5 GB)
 rotate_every = 100_000      # environment steps between fresh sets of tracks
 chunk = 1000                # environment steps per jitted call (and per log line)
@@ -192,8 +194,8 @@ eval_seeds = 2              # stage A: each eval track twice (20 races side by s
 steps_a = 4_000_000         # stage A, at most, environment steps (the job script's STEPS decides)
 races_b = 64                # stages B-D: races per batch (x 22 cars); Middle alone 16 learners a race: 1,024 stored
                             # per step, 3 gradient steps per step at reuse 5.34 (as the laptop's 16 races at 512)
-replay_alone = 96_000_000   # stages B and C (Middle alone): 94k steps x 1,024 seats, 78 min of racing per seat, 20.7 GB
-replay_b = 32_000_000       # stage D: per personality (5 seats a race each): 100k steps, 83 min a seat, 6.9 GB each, 20.7 GB
+replay_alone = 96_000_000   # stages B and C (Middle alone): 94k steps x 1,024 seats, 2.6 h of racing per seat, 20.7 GB
+replay_b = 32_000_000       # stage D: per personality (5 seats a race each): 100k steps, 2.8 h a seat, 6.9 GB each, 20.7 GB
 steps_b = 5_000_000
 
 # ---- the training regime (user, 2026-11-24): A Middle alone; B Middle in a field, every rule; C Middle obeying team

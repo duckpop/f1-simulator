@@ -432,7 +432,7 @@ def main(argv=None):
         replays.append(rp.new(rows, slots, de.OBS, de.ACTIONS, de.storage_codec()))
         print(f"{s.profile:>10}: from {init} ({info.get('profile')} stage {info.get('stage', '?')}, {info.get('env_steps', 0):,} steps)  d={s.tqc.drop} H0={cfgs[i].target_entropy} gamma={s.tqc.gamma} lr={cfgs[i].lr:g} kappa={cfgs[i].kappa:g}")
         gb = rows * slots * rp.bytes_per_step(de.OBS, de.ACTIONS, de.storage_codec()) / 1e9
-        print(f"{'':>10}  replay: {len(stored[i])} of {int((seats == i).sum())} seats per race stored, {rows * slots:,} steps in {rows:,} rows ({rows * de.STEP_S / 60:.0f} min of racing, {gb:.2f} GB packed)")
+        print(f"{'':>10}  replay: {len(stored[i])} of {int((seats == i).sum())} seats per race stored, {rows * slots:,} steps in {rows:,} rows ({rows * de.decision_s(env_cfg) / 60:.0f} min of racing, {gb:.2f} GB packed)")
     K = sb["snapshots"]
     seed_paths = list(sb.get("pool_seed", []))
     if seed_paths:  # given checkpoints, oldest first, repeated in order to fill the pool (the first ones go out first)
@@ -482,7 +482,7 @@ def main(argv=None):
         print(f"target entropy: from {', '.join(f'{h:g}' for h in h_from)} to {', '.join(f'{c.target_entropy:g}' for c in cfgs)} over {entropy_ramp:,} steps from step {actor_from:,}")
     if sb.get("actor_lr"):
         print(f"actor learning rate {cfgs[0].actor_lr:g} (critics and temperature {cfgs[0].lr:g})")
-    print(f"critics: {cfgs[0].n_step}-step targets ({cfgs[0].n_step * de.STEP_S:g} s of real rewards before their own guess)", flush=True)
+    print(f"critics: {cfgs[0].n_step}-step targets ({cfgs[0].n_step * de.decision_s(env_cfg):g} s of real rewards before their own guess)", flush=True)
     fast = [n for n, on in (("one encoder shared by the critics", cfgs[0].shared_encoder), ("bfloat16 dense layers", cfgs[0].encoder.bf16), (f"lidar {env_cfg.march_steps} steps per beam", env_cfg.march_steps != de.MARCH_STEPS)) if on]
     if fast:
         print(f"speed options: {', '.join(fast)}", flush=True)
