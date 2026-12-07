@@ -5,7 +5,7 @@
 #
 #   cd ~/f1/f1-simulator
 #   J=$(sbatch --parsable scripts/cluster_nstep.slurm 5) && sbatch --dependency=afterany:$J scripts/cluster_nstep.slurm 10
-#   sbatch --export=ALL,STEPS=500000 scripts/cluster_nstep.slurm 7
+#   sbatch --export=ALL,STEPS=300000 scripts/cluster_nstep.slurm 7      # 500k decisions by default (a third of stage A)
 #   tail -f runs/nstep/n5.log
 #
 # Each run's checkpoints and log.jsonl go under runs/nstep/n<k>/middle/stage-a (not the real stage A's folder).
@@ -23,7 +23,7 @@ set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-$PWD}"
 N=${1:-${N:-5}}
 PRESET=${PRESET:-cluster}
-STEPS=${STEPS:-1000000}
+STEPS=${STEPS:-500000}
 OUT=runs/nstep/n$N
 mkdir -p runs/nstep
 if [ -e "$OUT/middle/stage-a/latest.npz" ]; then echo "$OUT already holds a run: move it away first"; exit 1; fi

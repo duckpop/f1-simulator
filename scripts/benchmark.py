@@ -185,7 +185,7 @@ def main():
     ap.add_argument("--preset", default="laptop", help="the config preset the trainers run with (drivers.toml [preset.<name>])")
     ap.add_argument("--tracks", help="the track pool: the trainers run at the preset's full sizes on it (default: 10 generated tracks, small replays)")
     ap.add_argument("--out", default=str(ROOT / "runs"))
-    ap.add_argument("--steps-a", type=int, default=4_000_000, help="stage A's planned steps, for the estimate")
+    ap.add_argument("--steps-a", type=int, default=1_500_000, help="stage A's planned steps, for the estimate")
     ap.add_argument("--steps-bcd", type=int, default=5_000_000, help="stages B, C and D's planned steps each, for the estimate")
     ap.add_argument("--specs-only", action="store_true", help=argparse.SUPPRESS)  # gpu_specs() as JSON (the checker runs it apart)
     a = ap.parse_args()
@@ -333,8 +333,8 @@ print(json.dumps(out))
     save()
 
     # the estimate: hours per stage and 24-hour jobs
-    say(f"\nestimate (A {a.steps_a:,} steps, evals every 50k; B, C, D {a.steps_bcd:,} steps each, evals every 100k)")
-    for stage, steps, every, ev in (("a", a.steps_a, 50_000, res["eval"].get("alone_min_est")), ("b", a.steps_bcd, 100_000, res["eval"].get("weekend_min_est")),
+    say(f"\nestimate (A {a.steps_a:,} steps, evals every {pre.get("eval_every", 50_000) // 1000}k; B, C, D {a.steps_bcd:,} steps each, evals every 100k)")
+    for stage, steps, every, ev in (("a", a.steps_a, pre.get("eval_every", 50_000), res["eval"].get("alone_min_est")), ("b", a.steps_bcd, 100_000, res["eval"].get("weekend_min_est")),
                                     ("c", a.steps_bcd, 100_000, res["eval"].get("weekend_min_est")), ("d", a.steps_bcd, 100_000, res["eval"].get("weekend_min_est"))):
         if stage not in res["stages"]:
             continue
