@@ -590,8 +590,7 @@ def main(argv=None):
         res = season.eval_weekend(eval_env, drivers, cfgs[0], eval_seeds, log=print, names=names, weights=weights_of, reference=reference, march_steps=env_cfg.march_steps, orders=env_cfg.random_orders)
         if "reference" in res["profiles"]:
             print(f"  eval  reference: {evaluate.summary_mixed(res['profiles']['reference'])}", flush=True)
-        log_file.write(json.dumps({"kind": "eval", "env_steps": n, **res}) + "\n")
-        log_file.flush()
+        new_best = []  # the profiles this eval made a new best, in its log row ("best")
         for i, (s, ag) in enumerate(zip(settings, league.agents)):
             r = res["profiles"][s.profile]
             meta = {"profile": s.profile, "preset": a.preset, **eval_meta, "env_steps": n, "eval": r, "reward_scale": s.reward_scale, **prov}
@@ -609,6 +608,10 @@ def main(argv=None):
                     ages[slot] = max(ages) + 1
                     print(f"  pool: the {n:,}-step best into slot {slot} (one of {owners.count(s.profile)} {s.profile} slots)", flush=True)
             print(f"  eval {s.profile:>10}: {evaluate.summary_mixed(r)}{'  (best)' if improved else ''}", flush=True)
+            if improved:
+                new_best.append(s.profile)
+        log_file.write(json.dumps({"kind": "eval", "env_steps": n, "best": new_best, **res}) + "\n")
+        log_file.flush()
         return league
 
     revive_on, revived = bool(sb.get("revive", False)), False
