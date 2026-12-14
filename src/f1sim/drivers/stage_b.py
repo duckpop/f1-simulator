@@ -483,6 +483,12 @@ def main(argv=None):
     print(f"warm start: the replay fills to {100 * ws['fill']:.0f}% (step {learn_from:,}), then the critics learn alone for {ws['critic_steps']:,} gradient steps (to step {actor_from:,}), then the actors and temperatures ramp up to full over {ws['actor_ramp']:,} (to step {full_from:,})")
     weights = np.stack([s.weights for s in settings])
     h_from = [s.tqc.target_entropy for s in settings]
+    if a.resume and entropy_ramp:  # the ramp counts this run's steps: a resumed run takes it on where the run before left it
+        # (until 2026-12-14 a continue started it again from H0, putting stage A's exploration back into a trained driver)
+        resumed = min(checkpoint.meta(Path(a.out) / s.profile / st.dir / "latest.npz").get("env_steps", 0) for s in settings)
+        gone = min(max(resumed - actor_from, 0) / entropy_ramp, 1.0)
+        h_from = [h + gone * (c.target_entropy - h) for h, c in zip(h_from, cfgs)]
+        entropy_ramp = int(round((1.0 - gone) * entropy_ramp))
     chunk = make_chunk(cfgs, env_cfg, seats, weights, p["chunk"], updates, plan, stored, stride=every, entropy_from=h_from, entropy_ramp=entropy_ramp)
     if entropy_ramp and sb.get("entropy_shift"):
         print(f"target entropy: from {', '.join(f'{h:g}' for h in h_from)} to {', '.join(f'{c.target_entropy:g}' for c in cfgs)} over {entropy_ramp:,} steps from step {actor_from:,}")

@@ -166,7 +166,9 @@ entropy_ramp = 500_000      # ... reached linearly over this many environment st
                             # of spells under attack without losing the place (2 points); tyres: km per set (5%);
                             # orders (C, D): the order terms' cost per 100 km (10%); distance: of the scheduled laps
                             # (2%); points: per race (0.1)
-middle = ["incidents", "pace", "incidents_vs_best", "distance", "points"]  # safety floor vs the reference, then pace
+middle = ["incidents", "incidents_vs_best", "distance", "pace", "points"]  # safety floor vs the reference, then the
+                            # cleanest long drivers; pace 4th (user, 2026-12-14: pace 2nd kept the 200k best, x1.005 from
+                            # almost no clean driving, through 3.9M, so the frozen pool took no driver after it)
 
 [preset.laptop]             # RTX 3050 Ti, 4 GB (the trainers let JAX use 92%, ~3.4 GB): stage A peaks at ~2.8 GB in use
 races = 64                  # stage A: one car per race; a step costs about the same for 8 or 256 races

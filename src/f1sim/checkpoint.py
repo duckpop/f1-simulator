@@ -48,7 +48,8 @@ def save(path, agent, meta: dict | None = None):
     tmp.replace(path)  # never a half-written checkpoint
 
 
-KEEP_EVALS, KEEP_BESTS = 10, 5  # each stage keeps its last 10 evals' checkpoints and its last 5 bests (user, 2026-11-25)
+KEEP_EVALS, KEEP_BESTS = 30, 5  # each stage keeps its last 30 evals' checkpoints (~9 GB in stages B-D; 10 until 2026-12-14,
+                                # when stage B's 1.5M and 2.6M rotated out before they could be fetched) and its last 5 bests (user, 2026-11-25)
 
 
 def link(src, dst):
