@@ -237,3 +237,17 @@ def test_a_longer_horizon_adds_seconds():
     g = longer_horizon(0.988, 5.0, 0.1)
     assert abs(0.1 / (1 - g) - (0.1 / (1 - 0.988) + 5.0)) < 1e-9 and abs(g - 0.9925) < 1e-4
     assert abs(longer_horizon(0.980, 5.0, 0.1) - 0.990) < 1e-9
+
+
+def test_a_resumed_run_takes_the_entropy_ramp_on_where_it_was_left():
+    """Past the ramp: there already, nothing left to ramp; halfway: halfway there, half the ramp left. A run that
+    resumes with --entropy-restart doesn't call this: the ramp runs again from the stage A value."""
+    assert stage_b.entropy_carry_on([-2.0], [-5.0], 3_900_000, 82_500, 500_000) == ([-5.0], 0)
+    h, left = stage_b.entropy_carry_on([-2.0], [-5.0], 82_500 + 250_000, 82_500, 500_000)
+    assert np.isclose(h[0], -3.5) and left == 250_000
+    assert stage_b.entropy_carry_on([-2.0], [-5.0], 50_000, 82_500, 500_000) == ([-2.0], 500_000)
+
+
+def test_entropy_restart_needs_resume():
+    with pytest.raises(SystemExit):
+        stage_b.main(["--stage", "b", "--entropy-restart", "--generate", "2"])

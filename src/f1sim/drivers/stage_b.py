@@ -143,6 +143,15 @@ def cli_overrides(a) -> dict:
     return out
 
 
+def entropy_carry_on(h_from, targets, resumed: int, actor_from: int, ramp: int):
+    """(targets to start from, steps left of the ramp) for a resumed run that takes the target-entropy ramp on where the
+    run before left it, `resumed` steps in: the ramp counts each run's own steps from its actor start, so without this
+    a continue started it again from H0 (until 2026-12-14), putting stage A's exploration back into a trained driver.
+    --entropy-restart skips it on purpose (user, 2026-12-15: explore again with the new rewards)."""
+    gone = min(max(resumed - actor_from, 0) / ramp, 1.0) if ramp else 1.0
+    return [h + gone * (t - h) for h, t in zip(h_from, targets)], int(round((1.0 - gone) * ramp))
+
+
 def make_chunk(cfgs, env_cfg: de.EnvConfig, seats: np.ndarray, weights: np.ndarray, steps: int, updates: int, plan: loop.Schedule, stored=None, stride: int = 1, entropy_from=None, entropy_ramp: int = 0):
     """cfgs: a TQCConfig per profile; weights (profiles, terms). One jitted call runs `steps` environment steps, every
     `stride`-th followed by `updates` gradient steps for every profile. stored: per profile, the car numbers whose steps go to its
@@ -368,6 +377,7 @@ def main(argv=None):
     ap.add_argument("--fill", type=float, help="override [warm_start] fill (the replay's share filled before learning starts; 0: at once)")
     ap.add_argument("--snapshot-on", choices=("best", "none"), help="override snapshot_on: each new best eval's driver into the pool, or none (the pool stays as it starts)")
     ap.add_argument("--pool-seed", help="override pool_seed: the frozen pool's starting checkpoints, comma-separated, oldest first")
+    ap.add_argument("--entropy-restart", action="store_true", help="with --resume: run the target-entropy ramp again from the stage A value (H0 + entropy_shift over entropy_ramp steps), as a run from a checkpoint does, instead of carrying on where the run before left it")
     ap.add_argument("--entropy-ramp", type=int, help="override entropy_ramp (environment steps the target entropy takes to reach its stage B value; 0: there from the start, for a run continued after the ramp)")
     ap.add_argument("--rotate-every", type=int, help="override rotate_every (environment steps; 0: keep one set of tracks)")
     ap.add_argument("--tracks-per-set", type=int, help="override tracks (two sets are on the GPU when rotating)")
@@ -483,12 +493,13 @@ def main(argv=None):
     print(f"warm start: the replay fills to {100 * ws['fill']:.0f}% (step {learn_from:,}), then the critics learn alone for {ws['critic_steps']:,} gradient steps (to step {actor_from:,}), then the actors and temperatures ramp up to full over {ws['actor_ramp']:,} (to step {full_from:,})")
     weights = np.stack([s.weights for s in settings])
     h_from = [s.tqc.target_entropy for s in settings]
-    if a.resume and entropy_ramp:  # the ramp counts this run's steps: a resumed run takes it on where the run before left it
-        # (until 2026-12-14 a continue started it again from H0, putting stage A's exploration back into a trained driver)
+    if a.entropy_restart and not a.resume:
+        ap.error("--entropy-restart goes with --resume (a run from a checkpoint ramps the target entropy anyway)")
+    if a.entropy_restart and entropy_ramp:
+        print(f"--entropy-restart: the target entropy ramps again from the stage A value over {entropy_ramp:,} steps (exploring again)")
+    if a.resume and entropy_ramp and not a.entropy_restart:
         resumed = min(checkpoint.meta(Path(a.out) / s.profile / st.dir / "latest.npz").get("env_steps", 0) for s in settings)
-        gone = min(max(resumed - actor_from, 0) / entropy_ramp, 1.0)
-        h_from = [h + gone * (c.target_entropy - h) for h, c in zip(h_from, cfgs)]
-        entropy_ramp = int(round((1.0 - gone) * entropy_ramp))
+        h_from, entropy_ramp = entropy_carry_on(h_from, [c.target_entropy for c in cfgs], resumed, actor_from, entropy_ramp)
     chunk = make_chunk(cfgs, env_cfg, seats, weights, p["chunk"], updates, plan, stored, stride=every, entropy_from=h_from, entropy_ramp=entropy_ramp)
     if entropy_ramp and sb.get("entropy_shift"):
         print(f"target entropy: from {', '.join(f'{h:g}' for h in h_from)} to {', '.join(f'{c.target_entropy:g}' for c in cfgs)} over {entropy_ramp:,} steps from step {actor_from:,}")

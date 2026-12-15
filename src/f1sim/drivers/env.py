@@ -606,6 +606,7 @@ def physics_step(bank, s: EnvState, action, key, cfg: EnvConfig, events: bool = 
             "launch": rewards.launch_throttle(launching, acts),
             "car_close": closecalls.cars(new), "wall_close": closecalls.walls(gap, s.wall_gap, new.status == RACING),
             "overspeed": rewards.over_limit(new, ev.sc_limit), "sc_pass": rewards.alongside(bank, new, cfg.race.control, sc_gap), "blue": new.flags.blue,
+            "position": jnp.where(((race.session == RACE) & (ev.sc_phase != rc.RED))[:, None], rewards.position_share(new), 0.0),
         },
         per_step={"pull_away": rewards.pull_away(race, new), "waiting": rewards.waiting(bank, race, new, cfg.race), **(rewards.order_steps(race, ev, acts, STEP_S) if cfg.random_orders else {})},
         left=rewards.race_left(bank, race, cfg.crash_left_km) if cfg.crash_left_km else None,

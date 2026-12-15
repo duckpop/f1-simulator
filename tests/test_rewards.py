@@ -500,3 +500,64 @@ def test_order_terms_follow_the_compliance_records():
     assert np.allclose(got["order_ers"], [0.05, 0.05])  # deploying on save, idle on deploy at full throttle
     w = dict(zip(rw.TERMS, rw.weights()))
     assert w["order_pace"] == 20.0 and w["order_team"] == -500.0 and w["order_defend"] == -300.0 and w["order_ers"] == -5.0
+
+
+def test_sector_pace_pays_by_the_mini_sector_time_against_the_lap_simulation():
+    """At each mini-sector's end: (3 - its time / the lap simulation's) / 2, clipped 0..1.25; nothing for one with the
+    safety car in it, or ended by a crash."""
+    a = SimpleNamespace(steer=jnp.zeros((1, 1)), throttle=jnp.zeros((1, 1)), brake=jnp.zeros((1, 1)))
+    inf = jnp.full((1, 1), jnp.inf)
+    v = 20.0
+
+    def pay(share, steps=10, phase=0, crash=False):  # a mini-sector driven at `share` of the reference pace
+        mem, out = rw.new_memory(jnp.full((1, 1), 5)), []
+        for k in range(steps):
+            last = k == steps - 1
+            ev = events(progress=share * v * 0.05, sc_phase=phase if k == 3 else 0, ms_done=last and not crash, crashed=last and crash)
+            amt, mem = rw.amounts(ev, a, a, mem, jnp.ones((1, 1), bool), ev.respawned, quali=(jnp.array([False]), inf, inf), pace=jnp.full((1, 1), v))
+            out.append(float(amt[0, 0, TERM["sector_pace"]]))
+        assert out[:-1] == [0.0] * (steps - 1)  # paid at the end only
+        return out[-1]
+
+    assert np.isclose(pay(1.0), 1.0)  # the lap simulation's time
+    assert np.isclose(pay(0.5), 0.5)  # twice it
+    assert pay(1 / 3) == 0.0 and pay(0.25) == 0.0  # three times it or slower
+    assert np.isclose(pay(2.0), rw.PACE_CAP)  # faster: capped
+    assert pay(1.0, phase=2) == 0.0  # the safety car out in it
+    assert pay(1.0, crash=True) == 0.0
+    # the next mini-sector counts afresh
+    mem = rw.new_memory(jnp.full((1, 1), 5))
+    got = []
+    for k in range(20):
+        share = 0.5 if k < 10 else 1.0
+        ev = events(progress=share * v * 0.05, ms_done=k in (9, 19))
+        amt, mem = rw.amounts(ev, a, a, mem, jnp.ones((1, 1), bool), ev.respawned, quali=(jnp.array([False]), inf, inf), pace=jnp.full((1, 1), v))
+        got.append(float(amt[0, 0, TERM["sector_pace"]]))
+    assert np.isclose(got[9], 0.5) and np.isclose(got[19], 1.0)
+
+
+def test_position_share_by_the_field_behind():
+    """1 in P1, 0 last, by the cars taking part (crashed ones count, cars left out of a smaller field don't); 0 for a
+    car not racing, or alone."""
+    from f1env.race import OUT, RACING, WRECK
+
+    status = jnp.array([[RACING, RACING, RACING, WRECK, OUT, OUT]])
+    place = jnp.array([[1, 2, 3, 4, 5, 6]])
+    dnf = jnp.array([[False, False, False, True, False, False]])
+    race = SimpleNamespace(status=status, dnf=dnf, flags=SimpleNamespace(black=dnf & False), timing=SimpleNamespace(place=place))
+    share = np.asarray(rw.position_share(race))[0]
+    assert np.allclose(share[:3], [1.0, 2 / 3, 1 / 3]) and (share[3:] == 0).all()  # 4 cars taking part
+    alone = SimpleNamespace(status=status[:, :1], dnf=dnf[:, :1], flags=SimpleNamespace(black=dnf[:, :1]), timing=SimpleNamespace(place=place[:, :1]))
+    assert float(rw.position_share(alone)[0, 0]) == 0.0
+
+
+def test_middle_races_for_pace_and_places():
+    """Middle's own values (2026-12-15); stage A keeps neither pay; the other profiles' base is 0."""
+    from f1sim.drivers.config import load
+
+    s = load("middle", "laptop")
+    w = {t: float(s.weights[i]) / s.reward_scale for i, t in enumerate(rw.TERMS)}
+    assert np.isclose(w["sector_pace"], 20.0) and np.isclose(w["position"], 8.0)
+    assert np.isclose(w["overtake"], 170.0) and np.isclose(w["place_lost"], -100.0)
+    assert s.stage_a["rewards"]["sector_pace"] == 0.0 and s.stage_a["rewards"]["position"] == 0.0
+    assert rw.BASE["sector_pace"] == 0.0 and rw.BASE["position"] == 0.0

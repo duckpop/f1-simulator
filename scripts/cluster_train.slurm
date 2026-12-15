@@ -13,6 +13,8 @@
 #   CONTINUE=1   carry the stage on from its own latest.npz, at its step count (after a time limit or a stop)
 #   FROM=<path>  start the stage from this checkpoint (stage D: every personality from it); its steps count from 0
 #   STEPS=<n>    the stage's environment steps in all, continuations included (A: 3M, B-D: 5M by default)
+#   ENTROPY_RESTART=1  with CONTINUE=1 (B-D): ramp the target entropy again from the stage A value (-2 -> -5 for
+#                Middle over entropy_ramp steps), exploring again, instead of carrying on at the run before's
 #   PRESET=cluster  the config preset (cluster: the A100's, drivers.toml [preset.cluster]; laptop: the laptop's)
 # With neither CONTINUE nor FROM a stage starts fresh: A from scratch, B-D from Middle's best of the stage before.
 # A stage that already has checkpoints is not started fresh over them: give CONTINUE=1, or move them away first.
@@ -38,6 +40,7 @@ cd "${SLURM_SUBMIT_DIR:-$PWD}"
 mkdir -p runs
 PRESET=${PRESET:-cluster}
 CONTINUE=${CONTINUE:-0}
+ENTROPY_RESTART=${ENTROPY_RESTART:-0}
 FROM=${FROM:-}
 if [ "$STAGE" = a ]; then STEPS=${STEPS:-3000000}; else STEPS=${STEPS:-5000000}; fi
 case "$STAGE" in a|b|c) WHO=middle ;; d) WHO=smooth ;; esac  # the profile whose latest.npz tells where the stage is
@@ -56,10 +59,16 @@ elif [ "$CONTINUE" = 1 ]; then
     echo "stage ${STAGE^^}: continuing from $LATEST at $DONE of $STEPS steps"
     [ "$DONE" -lt "$STEPS" ] || { echo "stage ${STAGE^^} already has its $STEPS steps (raise STEPS to train it further)"; exit 0; }
     ARGS="--resume"
+    if [ "$ENTROPY_RESTART" = 1 ]; then
+        [ "$STAGE" != a ] || { echo "ENTROPY_RESTART=1 is for stages B-D"; exit 1; }
+        ARGS="$ARGS --entropy-restart"
+        echo "stage ${STAGE^^}: the target entropy ramps again from the stage A value"
+    fi
 else
     if [ -e "runs/$WHO/stage-$STAGE/latest.npz" ] || [ -e "runs/$WHO/stage-$STAGE/best.npz" ]; then
         echo "runs/$WHO/stage-$STAGE already holds a run: CONTINUE=1 to carry it on, or move it away to start again"; exit 1
     fi
+    [ "$ENTROPY_RESTART" = 0 ] || { echo "ENTROPY_RESTART=1 goes with CONTINUE=1 (a start from a checkpoint ramps it anyway)"; exit 1; }
     if [ -n "$FROM" ]; then
         [ -f "$FROM" ] || { echo "FROM=$FROM doesn't exist"; exit 1; }
         echo "stage ${STAGE^^}: starting from $FROM ($(steps_in "$FROM") steps in its own stage)"

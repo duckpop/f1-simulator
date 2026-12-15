@@ -19,6 +19,8 @@ The amounts are kept per term so each one's share of a profile's reward can be l
 | dead_tyre | seconds on a tyre at 0% life | -2 | common |
 | finish | finishing the race | +50 | common |
 | time | steps racing in a race (not qualifying, not under the red flag): a fixed charge per step, charged at the end of each ~200 m mini-sector for the steps it took (and when the car's race ends), so a faster car pays less, soon enough for the critics to see it (a charge every step didn't make run middle-pace1 faster, 2026-11-21); finishing sooner pays. Progress alone pays about the same over a whole race at any speed (less per step, more steps), and Middle stage B run sc2 drove 17% slower than the lap sim alone on the track (x1.115, 191 km per tyre set; b6c x0.953, 123 km) (since 2026-11-20) | 0 (Middle -0.35, Aggressive -0.4, Defensive -0.3; halved 2026-11-24, stage A 0) | common |
+| sector_pace | each ~200 m mini-sector driven to its end: (3 - its time / the lap simulation's) / 2, clipped 0..1.25: 0 at 3x the lap simulation's time, 1 at it; nothing for one with the safety car or the red flag in it, or in qualifying (since 2026-12-15) | 0 (Middle +20) | common |
+| position | seconds racing in a race x the share of the field behind: 1 in P1, 0 last (`position_share`; not under the red flag, not in qualifying; since 2026-12-15) | 0 (Middle +8) | common |
 | off_track | seconds with the car's centre off the track (run-off, gravel) | -2 | common |
 | standstill | seconds stopped (under 1 m/s) on the track, unless queuing behind a moving car | -20 | common |
 | pull_away | change of speed within the stopped band (0-1 m/s) this step, racing on the track out of the pit lane both before and after it: paid for speeding up out of it, charged the same for slowing into it, so a stop and a start come to nothing and it can't be farmed (since 2026-11-16) | +100 per m/s | common |
@@ -122,7 +124,7 @@ from f1env.pits import OFF
 from f1env.race import RACE, RACING, wait_level
 
 TOP_SPEED = 86.1  # m/s, the stock car's (310 km/h)
-TERMS = ("progress", "crash", "warning", "bump", "pit", "dead_tyre", "finish", "off_track", "overtake", "place_lost", "holding", "inside_line", "tyre_wear", "inputs", "slip", "quali_place", "quali_q2", "quali_q3", "quali_lap", "standstill", "sector", "sc_close", "black_flag", "launch", "car_close", "wall_close", "overspeed", "sc_pass", "tyre_save", "blue", "pull_away", "waiting", "time", "order_pace", "order_team", "order_defend", "order_ers")
+TERMS = ("progress", "crash", "warning", "bump", "pit", "dead_tyre", "finish", "off_track", "overtake", "place_lost", "holding", "inside_line", "tyre_wear", "inputs", "slip", "quali_place", "quali_q2", "quali_q3", "quali_lap", "standstill", "sector", "sc_close", "black_flag", "launch", "car_close", "wall_close", "overspeed", "sc_pass", "tyre_save", "blue", "pull_away", "waiting", "time", "order_pace", "order_team", "order_defend", "order_ers", "sector_pace", "position")
 STYLE = {"overtake": "overtake", "place_lost": "place_lost", "holding": "holding", "inside_line": "inside_line", "tyre_wear": "tyre_wear", "inputs": "smoothness", "slip": "smoothness", "car_close": "car_close", "wall_close": "wall_close"}
 STYLES = ("overtake", "place_lost", "holding", "inside_line", "tyre_wear", "smoothness", "car_close", "wall_close")
 
@@ -165,7 +167,12 @@ BASE = {
     "order_defend": -300.0,  # per place lost on the track under "defend" (on top of place_lost)
     "order_ers": -5.0,  # per second deploying under "save", or not deploying under "deploy" with the battery and full throttle
     "time": 0.0,  # per step racing in a race, charged at each mini-sector's end: the profiles that race for pace set it ([rewards] time), Smooth doesn't
+    # 2026-12-15 (user: earn more at speed, race for places); 0 here, the profiles set them ([rewards])
+    "sector_pace": 0.0,  # per mini-sector at full pace pay (`sector_pace`): 0 at 3x the lap simulation's time, 1 at it, at most 1.25
+    "position": 0.0,  # per second in P1 of a race, down to 0 in last place (`position_share`)
 }
+PACE_SLOW = 3.0  # `sector_pace`: a mini-sector this many times the lap simulation's time pays nothing ...
+PACE_CAP = 1.25  # ... its time pays in a straight line up to 1 at the lap simulation's, and at most this when faster
 LAUNCH_S = 2.0  # s after the lights go out that the launch term pays (v2 forced full throttle for 2 s)
 HOLD_S = 2.0  # an overtake counts once the place has been held this long
 STOPPED_SPEED = 1.0  # m/s: slower than this counts as standing still
@@ -248,11 +255,35 @@ class Memory(NamedTuple):
     driven: jnp.ndarray  # (R, C) m of progress on the track this episode (the sector term)
     sectors: jnp.ndarray  # (R, C) thirds of a lap paid this episode
     clock: jnp.ndarray  # (R, C) steps racing (the time term) since the last mini-sector ended, not yet charged
+    ref: jnp.ndarray  # (R, C) steps' worth of reference pace driven in this mini-sector (the progress term's amount)
+    void: jnp.ndarray  # (R, C) this mini-sector doesn't count for sector_pace (safety car, red flag, qualifying)
 
 
 def new_memory(place):
     place = jnp.asarray(place, jnp.int32)
-    return Memory(jnp.zeros_like(place), jnp.zeros_like(place), place, jnp.zeros(place.shape, jnp.float32), jnp.zeros_like(place), jnp.zeros(place.shape, jnp.float32))
+    z = jnp.zeros(place.shape, jnp.float32)
+    return Memory(jnp.zeros_like(place), jnp.zeros_like(place), place, z, jnp.zeros_like(place), z, z, jnp.ones(place.shape, bool))
+
+
+def sector_pace(ticks, ref):
+    """(R, C) the share of the sector_pace pay a finished mini-sector earns from its time over the lap simulation's (the
+    steps it took / the steps' worth of reference pace it covered): 0 at PACE_SLOW or slower, 1 at the lap simulation's
+    time, up to PACE_CAP faster; 0 without any reference distance (all of it off the track)."""
+    ratio = ticks / jnp.maximum(ref, 1e-6)
+    return jnp.where(ref > 0, jnp.clip((PACE_SLOW - ratio) / (PACE_SLOW - 1.0), 0.0, PACE_CAP), 0.0)
+
+
+def position_share(race):
+    """(R, C) each racing car's share of the field behind it: (cars taking part behind it) / (cars taking part - 1), 1 in
+    P1 and 0 last; 0 for a car not racing, or alone. Taking part: racing, finished or wrecked, or out after a crash, a
+    stuck time-out or a black flag (a car left out of a smaller field is OUT without any)."""
+    from f1env.race import OUT
+
+    taking = (race.status != OUT) | race.dnf | race.flags.black
+    place = race.timing.place
+    behind = jnp.sum(taking[:, None, :] & (place[:, None, :] > place[:, :, None]), axis=-1)
+    n = jnp.sum(taking, axis=-1, keepdims=True)
+    return jnp.where((race.status == RACING) & (n > 1), behind / jnp.maximum(n - 1, 1), 0.0)
 
 
 def weights(base: dict | None = None, styles: dict | None = None, scale: float = 1.0) -> np.ndarray:
@@ -370,7 +401,7 @@ def launch_throttle(launching, actions):
     return launching * jnp.where(actions.brake > 0, 0.0, actions.throttle)
 
 
-PER_SECOND = ("launch", "car_close", "wall_close", "overspeed", "sc_pass", "blue")  # `amounts`' per_second terms: (R, C) rates, x dt
+PER_SECOND = ("launch", "car_close", "wall_close", "overspeed", "sc_pass", "blue", "position")  # `amounts`' per_second terms: (R, C) rates, x dt
 ORDER_TERMS = ("order_pace", "order_team", "order_defend", "order_ers")  # stage C's (`order_steps`)
 PER_STEP = ("pull_away", "waiting", *ORDER_TERMS)  # ... and its per_step ones: (R, C) amounts as they are
 
@@ -437,7 +468,7 @@ def amounts(events, actions, last_actions, mem: Memory, valid, respawned, dt: fl
     driven = jnp.where(respawned, 0.0, mem.driven + jnp.where(valid, on_track, 0.0))
     done = jnp.zeros_like(mem.sectors) if sector_len is None else jnp.floor(driven / sector_len).astype(jnp.int32)
     sector_paid = jnp.maximum(done - mem.sectors, 0)
-    mem = Memory(pending, timer, best, driven, jnp.where(respawned, 0, jnp.maximum(mem.sectors, done)), mem.clock)
+    mem = mem._replace(pending=pending, timer=timer, best=best, driven=driven, sectors=jnp.where(respawned, 0, jnp.maximum(mem.sectors, done)))
 
     inputs = jnp.abs(actions.steer - last_actions.steer) + jnp.abs(actions.throttle - last_actions.throttle) + jnp.abs(actions.brake - last_actions.brake)
     slip = dyn.wheelspin + dyn.lockup_front + dyn.lockup_rear + dyn.slide_front + dyn.slide_rear  # drifting costs too
@@ -482,7 +513,13 @@ def amounts(events, actions, last_actions, mem: Memory, valid, respawned, dt: fl
     ticks = jnp.where(respawned, 0.0, mem.clock) + jnp.where(in_race & ~red & valid, 1.0, 0.0) + zero
     ms_due = rec.ms_done | events.crashed | events.finished | events.black_flag
     parts["time"] = jnp.where(ms_due, ticks, 0.0)
-    mem = mem._replace(clock=jnp.where(ms_due, 0.0, ticks))
+    # pace pay: each mini-sector driven to its end, by its time over the lap simulation's (the reference distance it
+    # covered on the track, `progress`); one with the safety car or the red flag in it, or in qualifying, pays nothing
+    fresh = respawned | (mem.clock == 0)  # a new mini-sector (or episode) starts counting
+    ref = jnp.where(fresh, 0.0, mem.ref) + jnp.where(valid, parts["progress"], 0.0)
+    void = jnp.where(fresh, False, mem.void) | ~no_sc | red | ~in_race
+    parts["sector_pace"] = jnp.where(rec.ms_done & ~void & ~(events.crashed | events.black_flag), sector_pace(ticks, ref), 0.0)
+    mem = mem._replace(clock=jnp.where(ms_due, 0.0, ticks), ref=jnp.where(ms_due, 0.0, ref), void=jnp.where(ms_due, False, void))
     if quali is None:
         parts.update(quali_place=zero, quali_q2=zero, quali_q3=zero, quali_lap=zero)
     else:
