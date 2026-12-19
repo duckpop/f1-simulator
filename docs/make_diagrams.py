@@ -1,5 +1,5 @@
 """
-Draws the README's diagrams into docs/ from the simulator's real numbers:
+Draws the README's diagrams into docs/images/ from the simulator's real numbers:
 the lidar beam angles and track-preview distances (configs/settings.toml)
 and the network shape.
 
@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from racer import config  # noqa: E402
 
 cfg = config.load()
-DOCS = Path(__file__).resolve().parent
+DOCS = Path(__file__).resolve().parent / "images"
+DOCS.mkdir(exist_ok=True)
 
 STYLE = """<style>
 .bg { fill: #ffffff; stroke: #d6dae2 }
