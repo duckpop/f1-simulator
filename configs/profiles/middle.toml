@@ -15,7 +15,7 @@ wall_close = 1.0
 
 [rewards]                   # this profile's own base values (replacing drivers.toml's)
 slip = -0.1667             # a third of the base -0.5 (user, 2026-11-22): sliding at the limit costs less, so pushing pays
-time = -0.35                # per step racing in a race, so finishing sooner pays: between Aggressive (-0.4) and
+time = -0.175               # per step racing in a race, charged every step (2026-12-20; -0.35 per mini-sector before): between Aggressive (-0.4) and
                             # Defensive (-0.3); without it run sc2 drove 17% slower than the lap sim alone (2026-11-20).
                             # Halved from -0.7 (user, 2026-11-24): below x1.43 of the reference a step cost more than it
                             # paid and the driver crawled; now break-even is x2.9
@@ -23,7 +23,7 @@ time = -0.35                # per step racing in a race, so finishing sooner pay
 # x2.3-2.9 of the lap simulation, where the time term's break-even is (x2.9): driving paid next to nothing, so no
 # crash risk was worth taking for pace. With these, full pace earns ~+1,365 a lap of eval-00 against ~+293 at x2.5
 # (was +845 / +163), and a crash costs ~1.8 laps of full-pace driving (was ~3)
-sector_pace = 20.0          # per ~200 m mini-sector: 0 at x3 of the lap simulation's time, 20 at it (at most 25)
+sector_pace = 20.0          # per ~200 m mini-sector: 0 at the lap simulation's time, -20 per lap-sim time over (-44 at 3.2x), +5 at most
 position = 8.0              # per second in P1, down to 0 last, by the share of the field behind
 overtake = 170.0            # per place gained on the track, held 2 s (base 20): a pass is worth a ~7% crash risk
 place_lost = -100.0         # per place lost on the track (base -25): defending is worth a ~4% crash risk

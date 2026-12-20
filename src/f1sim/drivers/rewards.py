@@ -18,8 +18,8 @@ The amounts are kept per term so each one's share of a profile's reward can be l
 | pit | entering the pit lane on a call | +5 | common |
 | dead_tyre | seconds on a tyre at 0% life | -2 | common |
 | finish | finishing the race | +50 | common |
-| time | steps racing in a race (not qualifying, not under the red flag): a fixed charge per step, charged at the end of each ~200 m mini-sector for the steps it took (and when the car's race ends), so a faster car pays less, soon enough for the critics to see it (a charge every step didn't make run middle-pace1 faster, 2026-11-21); finishing sooner pays. Progress alone pays about the same over a whole race at any speed (less per step, more steps), and Middle stage B run sc2 drove 17% slower than the lap sim alone on the track (x1.115, 191 km per tyre set; b6c x0.953, 123 km) (since 2026-11-20) | 0 (Middle -0.35, Aggressive -0.4, Defensive -0.3; halved 2026-11-24, stage A 0) | common |
-| sector_pace | each ~200 m mini-sector driven to its end: (3 - its time / the lap simulation's) / 2, clipped 0..1.25: 0 at 3x the lap simulation's time, 1 at it; nothing for one with the safety car or the red flag in it, or in qualifying (since 2026-12-15) | 0 (Middle +20) | common |
+| time | steps racing in a race (not qualifying, not under the red flag), charged every step so a parked car pays it (charged per mini-sector 2026-11-20 to 12-20; that alone didn't make Middle faster, `sector_pace` does) | 0 (Middle -0.175 since 2026-12-20, was -0.35, Aggressive -0.4, Defensive -0.3; halved 2026-11-24, stage A 0) | common |
+| sector_pace | each ~200 m mini-sector driven to its end: 1 - its time / the lap simulation's, -4 (5x) .. +0.25 (0.75x): 0 at the lap simulation's time, -1 at twice it; nothing for one with the safety car or the red flag in it, or in qualifying (since 2026-12-15; a straight line since 2026-12-20, was 0 past 3x) | 0 (Middle +20) | common |
 | position | seconds racing in a race x the share of the field behind: 1 in P1, 0 last (`position_share`; not under the red flag, not in qualifying; since 2026-12-15) | 0 (Middle +8) | common |
 | off_track | seconds with the car's centre off the track (run-off, gravel) | -2 | common |
 | standstill | seconds stopped (under 1 m/s) on the track, unless queuing behind a moving car | -20 | common |
@@ -166,13 +166,14 @@ BASE = {
     "order_team": -500.0,  # per let-past failed (3 corners) or pass of the team-mate under "hold"
     "order_defend": -300.0,  # per place lost on the track under "defend" (on top of place_lost)
     "order_ers": -5.0,  # per second deploying under "save", or not deploying under "deploy" with the battery and full throttle
-    "time": 0.0,  # per step racing in a race, charged at each mini-sector's end: the profiles that race for pace set it ([rewards] time), Smooth doesn't
+    "time": 0.0,  # per step racing in a race, charged every step (a parked car pays it): the profiles that race set it ([rewards] time), Smooth doesn't
     # 2026-12-15 (user: earn more at speed, race for places); 0 here, the profiles set them ([rewards])
-    "sector_pace": 0.0,  # per mini-sector at full pace pay (`sector_pace`): 0 at 3x the lap simulation's time, 1 at it, at most 1.25
+    "sector_pace": 0.0,  # per mini-sector (`sector_pace`): 1 - its time / the lap simulation's, -4 (5x) .. +0.25
     "position": 0.0,  # per second in P1 of a race, down to 0 in last place (`position_share`)
 }
-PACE_SLOW = 3.0  # `sector_pace`: a mini-sector this many times the lap simulation's time pays nothing ...
-PACE_CAP = 1.25  # ... its time pays in a straight line up to 1 at the lap simulation's, and at most this when faster
+PACE_FLOOR = -4.0  # `sector_pace`: 1 - time / the lap simulation's, so 0 at it and -1 a lap-sim time over; at least this
+#                   (5x: a mini-sector mostly off the track has almost no reference distance, so its ratio runs away) ...
+PACE_CAP = 0.25  # ... and at most this faster (0.75x) (2026-12-20, was (3 - ratio) / 2 clipped 0..1.25: nothing past 3x)
 LAUNCH_S = 2.0  # s after the lights go out that the launch term pays (v2 forced full throttle for 2 s)
 HOLD_S = 2.0  # an overtake counts once the place has been held this long
 STOPPED_SPEED = 1.0  # m/s: slower than this counts as standing still
@@ -267,10 +268,10 @@ def new_memory(place):
 
 def sector_pace(ticks, ref):
     """(R, C) the share of the sector_pace pay a finished mini-sector earns from its time over the lap simulation's (the
-    steps it took / the steps' worth of reference pace it covered): 0 at PACE_SLOW or slower, 1 at the lap simulation's
-    time, up to PACE_CAP faster; 0 without any reference distance (all of it off the track)."""
+    steps it took / the steps' worth of reference pace it covered): 1 - that, 0 at the lap simulation's time, negative
+    slower (down to PACE_FLOOR), up to PACE_CAP faster; 0 without any reference distance (all of it off the track)."""
     ratio = ticks / jnp.maximum(ref, 1e-6)
-    return jnp.where(ref > 0, jnp.clip((PACE_SLOW - ratio) / (PACE_SLOW - 1.0), 0.0, PACE_CAP), 0.0)
+    return jnp.where(ref > 0, jnp.clip(1.0 - ratio, PACE_FLOOR, PACE_CAP), 0.0)
 
 
 def position_share(race):
@@ -280,9 +281,10 @@ def position_share(race):
     from f1env.race import OUT
 
     taking = (race.status != OUT) | race.dnf | race.flags.black
-    place = race.timing.place
-    behind = jnp.sum(taking[:, None, :] & (place[:, None, :] > place[:, :, None]), axis=-1)
     n = jnp.sum(taking, axis=-1, keepdims=True)
+    # f1env's places rank every car not running behind every running one (timing.py, by total distance, so no
+    # wrap-around a lap): a running car's place P leaves n - P of the cars taking part behind it
+    behind = n - race.timing.place
     return jnp.where((race.status == RACING) & (n > 1), behind / jnp.maximum(n - 1, 1), 0.0)
 
 
@@ -507,12 +509,12 @@ def amounts(events, actions, last_actions, mem: Memory, valid, respawned, dt: fl
     parts["tyre_save"] = zero if rated_wear is None else jnp.where(no_sc, jnp.maximum(rated_wear - events.tyre_wear, 0.0) * 100.0, 0.0)
     red = (events.sc_phase == rc.RED)[:, None]
     in_race = jnp.ones_like(red) if quali is None else ~quali[0][:, None]
-    # charged per mini-sector (~200 m, ~3.5 s at race pace), for the steps it took: a faster car pays less, sooner, which
-    # the critics (~8 s ahead) can see; a charge per step is the same whatever the speed, so it couldn't make Middle
-    # faster (run middle-pace1, 2026-11-21). A race's total is the same. The rest is charged when the car's race ends
-    ticks = jnp.where(respawned, 0.0, mem.clock) + jnp.where(in_race & ~red & valid, 1.0, 0.0) + zero
+    # time: charged every step racing (2026-12-20, user), so stopping doesn't dodge it; it alone didn't make Middle faster
+    # (run middle-pace1, 2026-11-21), so sector_pace below does that, from the same step count per mini-sector
+    racing_step = jnp.where(in_race & ~red & valid, 1.0, 0.0) + zero
+    ticks = jnp.where(respawned, 0.0, mem.clock) + racing_step
     ms_due = rec.ms_done | events.crashed | events.finished | events.black_flag
-    parts["time"] = jnp.where(ms_due, ticks, 0.0)
+    parts["time"] = racing_step
     # pace pay: each mini-sector driven to its end, by its time over the lap simulation's (the reference distance it
     # covered on the track, `progress`); one with the safety car or the red flag in it, or in qualifying, pays nothing
     fresh = respawned | (mem.clock == 0)  # a new mini-sector (or episode) starts counting

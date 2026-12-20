@@ -455,9 +455,8 @@ def test_no_tyre_save_behind_the_safety_car():
     assert np.isclose(paid[0], 4e-3) and paid[1] == 0.0 and paid[2] == 0.0
 
 
-def test_time_is_charged_at_each_mini_sector_end_for_the_racing_steps_it_took():
-    """Not in qualifying or under the red flag; the steps since the last mini-sector are charged when the next one
-    ends (or the car's race does): a faster car pays less, sooner."""
+def test_time_is_charged_every_racing_step():
+    """Not in qualifying or under the red flag; every step, so a car standing still pays it too."""
     a = SimpleNamespace(steer=jnp.zeros((1, 1)), throttle=jnp.zeros((1, 1)), brake=jnp.zeros((1, 1)))
     inf = jnp.full((1, 1), jnp.inf)
 
@@ -469,10 +468,9 @@ def test_time_is_charged_at_each_mini_sector_end_for_the_racing_steps_it_took():
             out.append(float(amt[0, 0, TERM["time"]]))
         return out
 
-    assert charges([(False, 0, False, False)] * 3 + [(False, 0, True, False)]) == [0, 0, 0, 4]  # 4 steps, paid at the end
-    assert charges([(False, 0, True, False)] * 2) == [1, 1]  # a faster car: less each time
-    assert charges([(False, 5, False, False), (False, 2, False, False), (True, 0, False, False), (False, 0, True, False)]) == [0, 0, 0, 2]  # red flag, qualifying free
-    assert charges([(False, 0, False, False), (False, 0, False, True)]) == [0, 2]  # the rest when its race ends
+    assert charges([(False, 0, False, False)] * 3 + [(False, 0, True, False)]) == [1, 1, 1, 1]  # each step, sector end or not
+    assert charges([(False, 5, False, False), (False, 2, False, False), (True, 0, False, False), (False, 0, True, False)]) == [0, 1, 0, 1]  # red flag, qualifying free; safety car charged
+    assert charges([(False, 0, False, False), (False, 0, False, True)]) == [1, 1]
     assert rw.BASE["time"] == 0.0  # off unless a profile sets it (Smooth doesn't)
 
 
@@ -503,8 +501,8 @@ def test_order_terms_follow_the_compliance_records():
 
 
 def test_sector_pace_pays_by_the_mini_sector_time_against_the_lap_simulation():
-    """At each mini-sector's end: (3 - its time / the lap simulation's) / 2, clipped 0..1.25; nothing for one with the
-    safety car in it, or ended by a crash."""
+    """At each mini-sector's end: 1 - its time / the lap simulation's, clipped PACE_FLOOR..PACE_CAP; nothing for one with
+    the safety car in it, or ended by a crash."""
     a = SimpleNamespace(steer=jnp.zeros((1, 1)), throttle=jnp.zeros((1, 1)), brake=jnp.zeros((1, 1)))
     inf = jnp.full((1, 1), jnp.inf)
     v = 20.0
@@ -519,9 +517,10 @@ def test_sector_pace_pays_by_the_mini_sector_time_against_the_lap_simulation():
         assert out[:-1] == [0.0] * (steps - 1)  # paid at the end only
         return out[-1]
 
-    assert np.isclose(pay(1.0), 1.0)  # the lap simulation's time
-    assert np.isclose(pay(0.5), 0.5)  # twice it
-    assert pay(1 / 3) == 0.0 and pay(0.25) == 0.0  # three times it or slower
+    assert np.isclose(pay(1.0), 0.0, atol=1e-6)  # the lap simulation's time
+    assert np.isclose(pay(0.5), -1.0)  # twice it
+    assert np.isclose(pay(1 / 3.2), -2.2, atol=1e-4)  # where stage B drives: still paid by its speed, no flat zone
+    assert np.isclose(pay(0.1), rw.PACE_FLOOR)  # far slower (mostly off the track): floored
     assert np.isclose(pay(2.0), rw.PACE_CAP)  # faster: capped
     assert pay(1.0, phase=2) == 0.0  # the safety car out in it
     assert pay(1.0, crash=True) == 0.0
@@ -533,7 +532,7 @@ def test_sector_pace_pays_by_the_mini_sector_time_against_the_lap_simulation():
         ev = events(progress=share * v * 0.05, ms_done=k in (9, 19))
         amt, mem = rw.amounts(ev, a, a, mem, jnp.ones((1, 1), bool), ev.respawned, quali=(jnp.array([False]), inf, inf), pace=jnp.full((1, 1), v))
         got.append(float(amt[0, 0, TERM["sector_pace"]]))
-    assert np.isclose(got[9], 0.5) and np.isclose(got[19], 1.0)
+    assert np.isclose(got[9], -1.0) and np.isclose(got[19], 0.0, atol=1e-6)
 
 
 def test_position_share_by_the_field_behind():
