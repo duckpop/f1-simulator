@@ -16,7 +16,7 @@ BASE=${BASE:-$HOME/f1}
 SIM=$BASE/f1-simulator
 ENVDIR=$BASE/f1env
 SIM_URL=https://github.com/duckpop/f1-simulator.git
-SIM_BRANCH=v3-safety-first
+SIM_BRANCH=main
 F1ENV_URL=${F1ENV_URL:-git@github.com:duckpop/f1env.git}
 
 mkdir -p "$BASE"
