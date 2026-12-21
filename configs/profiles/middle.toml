@@ -1,5 +1,5 @@
 description = "The best blend of pace, consistency, tyre care and controlled overtaking. Trained first, from scratch; the other three start from it."
-drop = 2                    # d per critic: 10 of 125 atoms dropped
+drop = 4                    # d per critic: 16 of 100 atoms dropped (4 critics x 25); 2 until 2026-12-21 (user: more pessimistic critics against the actor exploiting them; TQC paper best 2-3)
 target_entropy = -2.0       # H0
 gamma = 0.988               # per 0.1 s decision: ~83 decisions, 8.3 s (0.994 per 0.05 s step until 2026-12-06; was 0.995)
 
