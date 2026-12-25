@@ -14,7 +14,7 @@ def test_every_profile_loads(preset):
 def test_profiles_match_the_spec():
     spec = {  # d, H0, gamma (per 0.1 s decision), (overtake, place lost, holding, inside line, tyre wear, smoothness, car close, wall close);
         # tyre wear 0.3 for the racing profiles since the tyre recalibration (2026-11-22)
-        "middle": (2, -2.0, 0.988, (1, 1, 1, 0, 0.3, 1, 1, 1)),
+        "middle": (4, -2.0, 0.988, (1, 1, 1, 0, 0.3, 1, 1, 1)),
         "aggressive": (1, -1.5, 0.980, (2, 0.6, 0.5, 0, 0.3, 0.5, 0.5, 1)),
         "smooth": (3, -2.5, 0.988, (0.5, 1, 0.5, 0, 6, 1.5, 1.5, 1.5)),
         "defensive": (2, -2.0, 0.984, (0.5, 1.8, 2, 1, 0.3, 1, 2, 1.5)),

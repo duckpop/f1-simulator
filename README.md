@@ -104,7 +104,9 @@ GPU (the env step, the replay and the gradient steps run together in one `lax.sc
 - Stage B (since 2026-11-06): each session draws its field, 6, 12, 18 or 22 cars (`field_sizes`; the others are out
   from the start, the learning seats keep their share and the stored ones race first), and half the races
   (`spread_share`) start with the cars spread around the lap at 0.6-0.9x the reference pace, lights out, in a random
-  order, instead of a standing start on the grid.
+  order, instead of a standing start on the grid. Of those spread starts (since 2026-12-25, stages B to D) half are
+  mid-race (`mid_share`: laps already done, worn tyres, often one stop made) and 30% are under the safety car
+  (`sc_share`: it's out up to half a lap ahead of the leader and the cars have to close up on it).
 - Every car gets random upgrade levels each race (each category 0-10, per car).
 - Sensor noise in training (`[env] sensor_noise`, 0.05): every step each sensed distance and speed is off by up to
   5% (the lidar's edge and barrier distances, and the gaps, offsets and speeds of the cars around, in the mirrors and

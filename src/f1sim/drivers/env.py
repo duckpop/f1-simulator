@@ -18,6 +18,9 @@
 - Spread starts (`spread_share` of the races): the cars start spread around the lap at speed (`spread_speed` x the
   reference pace there) in a random order, lights already out, instead of standing on the grid: racing in traffic
   without a lap-1 pile-up (v2 had the same, its "random" spawn). Each car's first, partial lap isn't timed.
+  A share of them start mid-race (`mid_share`: laps already done, worn tyres, often one stop made), and a share under
+  the safety car (`sc_share`, drawn apart from the first): it's on the track ahead of the leader, the cars strung out
+  behind and still to close up.
 
 Per car and step it gives what the replay needs: `valid` (the driver was in control before the step: the race had
 started, the car was running and not parked in its garage; the pit lane counts, as the car is still in the race), `end`
@@ -47,7 +50,7 @@ from f1env import pits as pt
 from f1env.principal import quali_orders, quali_plan
 from f1env import racecontrol as rc
 from f1env import tyres as ty
-from f1env.race import OUT, QUALIFYING, RACE, RACING, WRECK, RaceActions, RaceConfig, RaceState, _start_timing, pit_orders, race_step, start_race
+from f1env.race import OUT, QUALIFYING, RACE, RACING, WRECK, RaceActions, RaceConfig, RaceState, _start_timing, call_safety_car, pit_orders, race_step, start_race
 from f1env.sensors import MARCH_STEPS, beam_angles, locate_global, observed_beams, sense
 from f1env.upgrades import random_levels
 from f1env.weekend import start_qualifying
@@ -140,6 +143,8 @@ class EnvConfig(NamedTuple):
     spread_share: float = 0.0  # races that start spread around the lap at speed instead of on the grid
     spread_speed: tuple = (0.6, 0.9)  # x the reference pace where a spread car starts
     spread_lateral: float = 1.0  # m, at most, off the centreline
+    mid_share: float = 0.0  # spread starts that are mid-race: 1 to all but one of the laps done, tyres worn to match
+    sc_share: float = 0.0  # spread starts with the safety car on the track, the cars still catching up with it
     sensor_noise: float = 0.0  # training: each sensed distance x (1 + U(-n, n)), every step (`noisy`); evals: 0
     start_tyres: tuple = ()  # (soft, medium, hard) shares of the dry compound each car starts a race on, drawn per car
     # (training, 2026-11-23); (): every car on mediums (f1env's start, the evals). Wet starts stay on wets; qualifying on softs
@@ -362,22 +367,45 @@ def field(key, cfg: EnvConfig):
 
 
 SPREAD_SINCE_S = 10.0  # a spread start's clock: the lights went out this long ago (past the launch window)
+SC_FIELD = (0.25, 0.4)  # a safety car start: the cars cover this share of the lap (half a lap behind the leader is a lap down)
+SC_AHEAD = 0.5  # ... and the safety car is up to this share of a lap ahead of the leader (as when it joins in a race)
+TYRE_SHARE = 0.85  # a trained driver gets this share of a tyre's rated km (f1env's calibration, 2026-11-14)
+MID_WORN = 0.85  # a mid-race start's tyres have used up to this share of their life
+
+
+def mid_race_tyres(t: ty.Tyres, driven_km, length_km, key, cfg: EnvConfig) -> ty.Tyres:
+    """Tyres after `driven_km` (R, C) of a race (0: untouched): a stint drawn up to MID_WORN of a set's life. A car that
+    has driven further than that has stopped once, for the principal's next compound (wets: another set of wets)."""
+    life_km = TYRE_SHARE * jnp.asarray(cfg.race.tyres.life_km)
+    after = jnp.where(t.compound == ty.WET, ty.WET, jnp.asarray(principal.NEXT_HARDER)[t.compound])
+    # up to the shorter-lived of the two sets: a hard's stint would kill the mediums after it
+    stint = jax.random.uniform(key, driven_km.shape) * MID_WORN * jnp.minimum(life_km[t.compound], life_km[after])
+    changed = (stint < driven_km) & (t.compound != ty.WET)
+    km = jnp.minimum(stint, driven_km)
+    compound = jnp.where(changed, after, t.compound)
+    used = jnp.where(changed, t.used | jnp.left_shift(1, compound), t.used)
+    return t._replace(compound=compound, used=used, km=km, life=1.0 - km / life_km[compound], laps=jnp.floor(km / length_km).astype(t.laps.dtype))
 
 
 def spread_start(bank, race: RaceState, present, key, cfg: EnvConfig) -> RaceState:
     """The races' cars taking part spread around the lap instead of on the grid: evenly spaced (each moved by up to a
     third of the spacing) in a random order from a random point, up to `spread_lateral` m off the centreline, heading
     along it at `spread_speed` x the reference pace there, the lights out. Every car is short of the line (as on the
-    grid), so the first crossing starts lap 1; that partial lap isn't timed."""
+    grid), so the first crossing starts lap 1; that partial lap isn't timed. `mid_share` of them have 1 to all but one
+    of the laps behind them (a weather change due by then comes at once). `sc_share` have the safety car out ahead of
+    the leader and the cars in SC_FIELD of a lap behind it, no faster than it."""
     r, c = present.shape
-    k_order, k_jit, k_off, k_lat, k_v, k_ctl = jax.random.split(key, 6)
+    k_order, k_jit, k_off, k_lat, k_v, k_ctl, k_mid, k_laps, k_tyres, k_sc, k_field, k_ahead = jax.random.split(key, 12)
     tid = race.tid
     t = tid[:, None]
     length = bank.length[tid][:, None]
     n = jnp.maximum(jnp.sum(present, axis=-1, keepdims=True), 1)
     order = _ranks(jax.random.uniform(k_order, (r, c)) + 2.0 * ~present)
-    gap = length / n
-    s = (order + jax.random.uniform(k_jit, (r, c), minval=-0.33, maxval=0.33)) * gap + jax.random.uniform(k_off, (r, 1)) * length
+    safety = jax.random.uniform(k_sc, (r, 1)) < cfg.sc_share
+    span = jnp.where(safety, jax.random.uniform(k_field, (r, 1), minval=SC_FIELD[0], maxval=SC_FIELD[1]), 1.0) * length
+    gap = span / n
+    off = jax.random.uniform(k_off, (r, 1)) * jnp.where(safety, length - span, length) + 0.5 * gap  # behind the safety car: nobody across the line
+    s = (order + jax.random.uniform(k_jit, (r, c), minval=-0.33, maxval=0.33)) * gap + off
     s = jnp.mod(s, length)
     idx = jnp.clip(jnp.round(s / bank.ds[t]).astype(jnp.int32), 0, bank.line_n[t] - 1)
     heading = bank.line_heading[t, idx]
@@ -385,18 +413,26 @@ def spread_start(bank, race: RaceState, present, key, cfg: EnvConfig) -> RaceSta
     x = bank.line_x[t, idx] - jnp.sin(heading) * lat
     y = bank.line_y[t, idx] + jnp.cos(heading) * lat
     v = bank.lap_speed[t, idx] * jax.random.uniform(k_v, (r, c), minval=cfg.spread_speed[0], maxval=cfg.spread_speed[1])
+    v = jnp.where(safety, jnp.minimum(v, bank.sc_speed[t, idx]), v)
     on = present
     old = race.cars
     cars = old._replace(x=jnp.where(on, x, old.x), y=jnp.where(on, y, old.y), yaw=jnp.where(on, heading, old.yaw), vx=jnp.where(on, v, 0.0))
     pos = locate_global(bank, jnp.broadcast_to(t, cars.x.shape), cars.x, cars.y)
-    line = jnp.where(on, pos.s - length, race.line)  # short of the line: lap 1 starts at the first crossing
+    mid = jax.random.uniform(k_mid, (r, 1)) < cfg.mid_share
+    left = jnp.maximum(race.target_laps[:, None] - 1, 1)
+    done = jnp.where(mid, 1.0 + jnp.floor(jax.random.uniform(k_laps, (r, 1)) * left), 0.0)  # line crossings so far
+    line = jnp.where(on, pos.s + (done - 1.0) * length, race.line)  # none: short of the line, lap 1 starts at the first crossing
+    tyres = mid_race_tyres(race.tyres, jnp.where(on, jnp.maximum(line, 0.0), 0.0) / 1000.0, length / 1000.0, k_tyres, cfg)
     sc, flags = rc.new_control(k_ctl, line, cfg.race.control)
     zero = jnp.zeros_like(race.clock)
     since = zero + SPREAD_SINCE_S  # the lights went out a while ago: no launch to pay
-    return race._replace(
+    into_lap = pos.s / length * bank.lap_time[tid][:, None] / np.mean(cfg.spread_speed)  # s since the line, for the lap under way
+    race = race._replace(
         cars=cars, idx=pos.idx, s=pos.s, line=line, best_line=line, clock=since, lights_start=zero - cfg.race.lights_s - 1.0, lights_out=zero,
-        lap_valid=jnp.zeros_like(race.lap_valid), sc=sc, flags=flags, timing=_start_timing(bank, tid, pos.s, line, c),
+        tyres=tyres, last_cross=since[:, None] - into_lap, lap_valid=jnp.zeros_like(race.lap_valid), sc=sc, flags=flags, timing=_start_timing(bank, tid, pos.s, line, c),
     )
+    ahead = jax.random.uniform(k_ahead, (r,), minval=cfg.race.control.sc_ahead, maxval=SC_AHEAD * length[:, 0])
+    return call_safety_car(bank, race, safety[:, 0], cfg.race._replace(control=cfg.race.control._replace(sc_ahead=ahead)))
 
 
 def noisy(readings, key, n: float):
