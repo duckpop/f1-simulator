@@ -155,6 +155,9 @@ stuck_track_s = 6.0         # ... but a car stopped on the track is out after th
 field_sizes = [6, 12, 18, 22] # cars per session, one drawn per session (the learning seats keep their share)
 spread_share = 0.5          # races that start with the cars spread around the lap at speed (the rest: on the grid),
 spread_speed = [0.6, 0.9]   # ... each at this x the reference pace where it starts: racing without a lap-1 pile-up
+mid_share = 0.5             # ... this share of the spread starts mid-race (laps done, worn tyres, often a stop made) ...
+sc_share = 0.3              # ... and this share under the safety car, the cars still to close up on it (user, 2026-12-25: the
+                            # drivers crawled whenever it was out); drawn apart, so some are both. Stages C and D too
 entropy_shift = -3.0        # each profile's target entropy (H0) here is this much lower than in stage A (Middle -2 -> -5)
 entropy_ramp = 500_000      # ... reached linearly over this many environment steps from the actor's start
                             # (H0 -7 at once wrecked the stage A driver, 2026-11-07)

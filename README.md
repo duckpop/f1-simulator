@@ -86,7 +86,7 @@ After a stop, `f1sim-train --tracks tracks --resume` carries stage A on from its
 
 Without a pool, `--generate N` makes N training tracks on the spot (and the eval tracks from their seeds), for small runs: `f1sim-train --generate 4 --eval-tracks 2 --steps 2000`, or `f1sim-train-b --generate 4 --eval-tracks 2 --init-all runs/middle/stage-a/best.npz --steps 2000`.
 
-`pytest -q` runs the 141 regular tests (about 8 minutes on a laptop's CPU); two of them read the track pool in tracks/ and a stage A checkpoint in runs/, so they need those first. `pytest -m slow` runs the three slow checks instead: TQC learning the pendulum, a stage B eval weekend and a short season weekend.
+`pytest -q` runs the 143 regular tests (about 8 minutes on a laptop's CPU); two of them read the track pool in tracks/ and a stage A checkpoint in runs/, so they need those first. `pytest -m slow` runs the three slow checks instead: TQC learning the pendulum, a stage B eval weekend and a short season weekend.
 
 ### On a cluster
 
@@ -139,7 +139,7 @@ At a run's start, hidden units that fire on none of a sample of real inputs get 
 
 | Profile | d (atoms dropped of 100) | Target entropy | gamma per 0.1 s decision (horizon) | Starts from |
 |---|---|---|---|---|
-| Middle | 2 (8) | −2.0 | 0.988 (8.3 s) | scratch |
+| Middle | 4 (16) | −2.0 | 0.988 (8.3 s) | scratch |
 | Aggressive | 1 (4) | −1.5 | 0.980 (5 s) | Middle's stage C best |
 | Smooth | 3 (12) | −2.5 | 0.988 (8.3 s) | Middle's stage C best |
 | Defensive | 2 (8) | −2.0 | 0.984 (6.3 s) | Middle's stage C best |
@@ -152,7 +152,7 @@ From stage B every profile looks 5 s further ahead and its target entropy is 3 l
 
 - **Track rotation** (`Rotation` in `tracks.py`): the GPU holds two sets of tracks (20 per set on the laptop, 100 on the cluster) and new races draw from the newer set. Every 100,000 steps the older set is swapped for the next block of the shuffled pool, so a run works through every track before any comes back; each race gets at least a full interval to finish, and only races still on the swapped set restart (their last step is marked as cut in the replay). The track data is padded to fixed sizes, so a swap doesn't recompile the training step.
 - Each race: a random track of the active set, 5 laps up to the full 305 km (half of them long enough to need a pit stop), a random grid slot, a standing start, f1env's weather (rain in 20% of races).
-- Stages B to D: each session draws its field, 6, 12, 18 or 22 cars, and half the races start with the cars spread around the lap at 0.6 to 0.9 times the reference pace instead of a standing start on the grid. 20% of sessions are short qualifying sessions of two runs. Seats are fixed by car number: the learning seats (16 of 22 for Middle alone, 5 each for the three personalities in stage D), the rest frozen drivers.
+- Stages B to D: each session draws its field, 6, 12, 18 or 22 cars, and half the races start with the cars spread around the lap at 0.6 to 0.9 times the reference pace instead of a standing start on the grid. Of those spread starts, half are mid-race (laps already done, worn tyres, often one stop made) and 30% are under the safety car, which is out up to half a lap ahead of the leader, so the cars have to close up on it. 20% of sessions are short qualifying sessions of two runs. Seats are fixed by car number: the learning seats (16 of 22 for Middle alone, 5 each for the three personalities in stage D), the rest frozen drivers.
 - Every car gets random upgrade levels each race (each category 0 to 10, per car).
 - Sensor noise in training (`[env] sensor_noise`, 0.05): every step each sensed distance and speed is off by up to 5%, so a driver can't count on exact readings; "nobody there" stays exact and the evals see everything exact.
 - **The training principal** (`principal.py`) only calls pit stops: it boxes each stint at a tyre life drawn from 8 to 12%, for the next-harder compound; wets a lap before rain, slicks a lap before the track is dry enough.

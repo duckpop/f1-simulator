@@ -206,6 +206,51 @@ def test_spread_starts(bank):
     assert np.isfinite(np.asarray(obs2)).all()
 
 
+def test_mid_race_and_safety_car_starts(bank):
+    """Mid-race starts have laps done, at least one left and tyres worn to match; safety car starts have it on the track
+    ahead of the leader and nobody a lap down; the cars run on from both, and the first partial lap isn't counted."""
+    from f1env import racecontrol as rc
+    from f1env import tyres as ty
+
+    cfg = de.EnvConfig(races=32, cars=22, spread_share=1.0, mid_share=1.0, sc_share=0.5, start_tyres=(1, 1, 1), race=de.RaceConfig(respawn=False))
+    st, obs = jax.jit(partial(de.reset, cfg=cfg))(bank, jax.random.PRNGKey(3))
+    race = st.race
+    length = np.asarray(bank.length)[np.asarray(race.tid)][:, None]
+    line, km, life = np.asarray(race.line), np.asarray(race.tyres.km), np.asarray(race.tyres.life)
+    done = np.floor(line / length)
+    assert (done >= 0).all() and (done <= np.asarray(race.target_laps)[:, None] - 2).all()
+    assert np.unique(done).size > 5
+    assert (km <= line / 1000.0 + 1e-3).all() and (life > 0.14).all() and (life < 0.8).any()
+    two = np.asarray(ty.two_compounds(race.tyres))
+    dry = np.asarray(race.tyres.compound) != ty.WET
+    assert (two == (dry & (km < line / 1000.0 - 1e-3)))[np.abs(km - line / 1000.0) > 0.01].all()
+
+    out = np.asarray(race.sc.phase) == rc.OUT
+    assert 0 < out.sum() < 32 and (np.asarray(race.sc.phase)[~out] == rc.NONE).all()
+    lead = line.argmax(axis=1)
+    ahead = np.mod(np.asarray(race.sc.s) - np.asarray(race.s)[np.arange(32), lead], length[:, 0])
+    assert (ahead[out] > 149.0).all() and (ahead[out] < 0.51 * length[out, 0]).all()
+    behind = line.max(axis=1, keepdims=True) - line
+    assert (behind[out] < 0.5 * length[out]).all()
+    assert (np.asarray(race.cars.vx)[out] <= 155.0 / 3.6 + 1e-3).all()
+    gaps = np.diff(np.sort(line, axis=1), axis=1)
+    assert gaps[out].min() > 8.0  # further apart than a car is long (5.6 m)
+    no_passing = np.asarray(obs)[..., 155]
+    assert (no_passing[out] == 1).all() and (no_passing[~out] == 0).all()
+
+    a = jnp.zeros((10, 32, 22, 5)).at[..., 1].set(0.3)
+    st2, (obs2, valid, *_rest) = run(bank, cfg, st, a)
+    assert np.asarray(valid)[0].all() and np.isfinite(np.asarray(obs2)).all()
+    assert np.asarray(valid)[-1].mean() > 0.9 and (np.asarray(st2.race.flags.warnings) == 0).all()
+
+
+def test_plain_spread_starts_are_on_lap_one_with_new_tyres(bank):
+    cfg = de.EnvConfig(races=8, cars=12, spread_share=1.0, race=de.RaceConfig(respawn=False))
+    race = de.reset(bank, jax.random.PRNGKey(7), cfg)[0].race
+    assert (np.asarray(race.line) < 0).all() and (np.asarray(race.sc.phase) == 0).all()
+    assert (np.asarray(race.tyres.life) == 1).all() and (np.asarray(race.tyres.km) == 0).all() and (np.asarray(race.tyres.laps) == 0).all()
+
+
 def test_sensor_noise_only_in_training(bank):
     """With sensor_noise the lidar and the cars around read within +-5% of the truth (the log-scaled lidar a bit less),
     "nobody there" stays exact, and everything else is untouched; without it the inputs are exact."""

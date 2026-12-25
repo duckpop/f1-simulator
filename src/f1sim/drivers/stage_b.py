@@ -25,7 +25,8 @@
   "none": the pool stays as it starts). Each snapshot drives an equal share of the frozen cars, shuffled every
   session, with its mean action.
 - 20% of sessions are short qualifying sessions (`quali_share`). Each session has 6, 12, 18 or 22 cars
-  (`field_sizes`), and half the races (`spread_share`) start with the cars spread around the lap at speed.
+  (`field_sizes`), and half the races (`spread_share`) start with the cars spread around the lap at speed, some of
+  them mid-race (`mid_share`) or behind the safety car (`sc_share`).
 - The eval: a full weekend on every eval track (a one-lap qualifying sets the grid, then a race of `eval_laps` laps; in C and D with
   the random principal's orders for every car), the profiles in the even cars and a reference field in the odd ones:
   the stage's starting Middle, frozen (runs/<stage>-reference.npz), so a best means better than where the stage
@@ -426,7 +427,8 @@ def main(argv=None):
     env_cfg = s0.env._replace(
         races=p["races_b"], cars=CARS, quali_share=sb["quali_share"], quali_s=sb["quali_s"], learners=tuple(bool(x) for x in seats >= 0),
         field_sizes=tuple(int(n) for n in sb.get("field_sizes", ())), keep=tuple(bool(x) for x in kept),
-        spread_share=float(sb.get("spread_share", 0.0)), spread_speed=tuple(float(x) for x in sb.get("spread_speed", (0.6, 0.9))),
+        spread_share=float(sb.get("spread_share", 0.0)), mid_share=float(sb.get("mid_share", 0.0)), sc_share=float(sb.get("sc_share", 0.0)),
+        spread_speed=tuple(float(x) for x in sb.get("spread_speed", (0.6, 0.9))),
         start_tyres=tuple(float(x) for x in sb.get("start_tyres", ())),
         **{k: type(getattr(s0.env, k))(sb[k]) for k in ("min_laps", "length_skew", "two_compound_km", "learners_first") if k in sb},
         random_orders=st.orders, **({"order_every": tuple(float(x) for x in sb["order_every"])} if "order_every" in sb else {}),
@@ -470,7 +472,7 @@ def main(argv=None):
     print(f"stage {label}: every rule (rain, the safety car, red, blue and black flags)" + ("; a random principal gives the learners team orders" if st.orders else ""))
     print(f"{R} races x {CARS} cars: {per} per profile learning, {n_frozen} frozen ({K} snapshots); {100 * sb['quali_share']:.0f}% qualifying")
     if env_cfg.field_sizes or env_cfg.spread_share:
-        print(f"fields of {', '.join(map(str, env_cfg.field_sizes or (CARS,)))} cars; {100 * env_cfg.spread_share:.0f}% of races start spread around the lap at {env_cfg.spread_speed[0]:g}-{env_cfg.spread_speed[1]:g} x the reference pace")
+        print(f"fields of {', '.join(map(str, env_cfg.field_sizes or (CARS,)))} cars; {100 * env_cfg.spread_share:.0f}% of races start spread around the lap at {env_cfg.spread_speed[0]:g}-{env_cfg.spread_speed[1]:g} x the reference pace, {100 * env_cfg.mid_share:.0f}% of those mid-race and {100 * env_cfg.sc_share:.0f}% under the safety car")
 
     # the starting checkpoints' steps in the seed: a run continued from another takes the pool in a new order, not
     # the same first sets again
